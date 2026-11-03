@@ -1,490 +1,452 @@
 # SQLite migration: one database instead of CSV handoffs
 
-**Status:** accepted
-**Implements in:** new `db.py`, `normalize_text.py`, `run_pipeline.py`,
-`report_cache_drift.py` (temporary), `migrations/0003`–`0007`; changes
-`config.py`, `schema.py`, `stage_cli.py`, `triage_store.py`,
-`build_institution_dataset.py`, `fetch_candidates.py`, `rule_based_filtering.py`,
+**Status:** in-progress (P1 done)
+**Implements in:** `db.py` and `normalize_text.py` (added in P1), `run_pipeline.py`,
+`migrations/0004`–`0007`; changes `config.py`, `schema.py`, `stage_cli.py`,
+`triage_store.py`, `fetch_candidates.py`, `rule_based_filtering.py`,
 `filter_candidates.py`, `llm_triage.py`, `compare_triage_runs.py`,
-`render_candidates.py`, `extract_contact_info.py`,
-`evals/llm_triage/eval_adapter.py`, `tests/`; deletes `search_row_format_util.py`.
-**Docs to update when it lands:** `AGENTS.md` (Conventions, Commands), `README.md`,
-`docs/architecture.md`, `docs/data_flow.md` (rewrite as a per-table reference),
-every `docs/stages/*.md`, `docs/known_bugs.md` (drop entries about CSV or
-sentinel behaviour that no longer exists), `specs/README.md`. Delete
-`specs/backlog/proposed_sql_database_schema.md` (superseded by this file).
+`render_candidates.py`, `extract_contact_info.py`, `evals/llm_triage/*.py`,
+`tests/`; deletes `search_row_format_util.py` and `report_cache_drift.py` (P6).
+**Docs to update when it lands:** `AGENTS.md` (Conventions, Commands),
+`README.md`, `docs/architecture.md`, `docs/data_flow.md` (per-table reference;
+each phase adds its tables), every `docs/stages/*.md`, `docs/known_bugs.md`
+(fix names that moved; do not fix bugs), `specs/README.md`. P6 deletes this file
+and `specs/backlog/proposed_sql_database_schema.md` (specs/README.md lifecycle).
 
-## Why
+**For the executor:** read this whole file before starting.
 
-CSV files are large and slow to load, repeat institution columns on every row,
-make ad-hoc debugging views clumsy, and give no resume after a crash. Every
-stage moves to the existing SQLite file `config.DATABASE_PATH`
-(`data/database.sqlite`), which already holds paid Stage 2b replies.
-
-## Decisions already made (don't reopen)
-
-- SQLite only. Speed and size don't matter (~6,000 IPEDS institutions, ~3,000
-  kept, ~10 results each).
-- **Migrate the existing database file** with new numbered migrations; don't
-  start a new file. Keep `llm_triage_prompt` and `llm_triage_response` (paid).
-  Existing `data/*.csv` are ignored and deleted by the user afterwards.
-- Commit granularity: Stage 1 per search call, Stage 2b per model call, Stage 3
-  per search result, Stage 4 LLM (future) per model call. Deterministic stages
-  (0, 2a, 4 pre-signal) commit once per run.
-- Separate LLM caches per task (triage now, extraction later). No shared cache.
-- Keep an explicit `kept` boolean (0/1) next to `exclusion_reason`.
-- Drop `generated_aliases`: nothing reads it except Stage 0's excluded-name
-  check, and the user confirmed that check gives the same kept set when it
-  matches the institution name and official IPEDS aliases only. Only official
-  aliases are stored.
-- Keep every Stage 2b decision, told apart by `run_id` and `input_hash`.
-- Keep the untouched Tavily reply (`search.raw_response`).
-- Stage 4 (`extract_contact_info.py`) keeps its regex step as a pre-signal for
-  the future LLM step. How much survives later is out of scope.
-- Exporting to CSV is **not** part of this migration.
-- Evals use a separate database.
-
-## Principles
-
-### Fact tables vs derived tables
-
-- **Fact tables** hold anything that cost money or network time:
-  `llm_triage_prompt`, `llm_triage_response`, `search`, `search_results`,
-  `search_result_snippet`, `page_fetch`. Insert only. A `BEFORE DELETE` trigger
-  on each raises `RAISE(ABORT, 'fact table: costs money to recreate')`. A future
-  migration that must rebuild one drops its trigger first and says why.
-- **Derived tables** hold decisions computed from facts:
-  `institutions` (from the IPEDS file), `search_result_rule_decision`,
-  `triage_decision`, `rendered_search_result`, `contact_signal`. A rerun
-  replaces the rows in its scope (`DELETE` then `INSERT` in one transaction),
-  except `triage_decision`, which keeps every run.
-
-### Caching and resume
-
-Each network stage's fact table is its cache. Before a call, look up the key; a
-row whose status counts as a hit means no call. Failures are stored but are
-never hits, so a rerun retries only failures. `run_id` is provenance only and
-never part of a key. `--refresh` on a stage ignores hits and calls again.
-
-| Stage | Fact table | Lookup key | Hit when |
-| --- | --- | --- | --- |
-| 1 | `search` | `(unitid, search_query)` | `status IN ('ok','no_results')` |
-| 2b | `llm_triage_response` | `(input_hash, attempt)` | a row exists (as today) |
-| 3 | `page_fetch` | `(url, method)` | `status IN ('succeeded','succeeded_empty')` |
-
-Search and fetch keys deliberately leave out settings (`params_json` is stored
-but not matched), so a small settings change doesn't silently re-spend credits.
-LLM keys stay the exact request hash (`triage_store.input_hash`).
-
-Resume = run the stage again. Stage 3 also skips results that already have a
-`rendered_search_result` row unless `--refresh`.
-
-Because Stage 1 starts fresh, a saved 2b reply is only reused where a new
-search returns the same URL and title as the old one, so expect fewer hits
-than `report_cache_drift.py` alone suggests.
-
-### Constraints: keep the schema easy to change
-
-- Only: primary keys, foreign keys, `UNIQUE(unitid, result_url)` on
-  `search_results`, and the existing primary key of `llm_triage_response`.
-- No `NOT NULL`, no other `UNIQUE`, **no `CHECK`**. SQLite can't alter a CHECK
-  without rebuilding the table.
-- Allowed values live in `schema.py` as tuples and are checked in Python before
-  insert, using one helper in `db.py` (`check_value(field, value, allowed)`
-  raising `ValueError`).
-- New tables are `STRICT`. Existing tables are left as they are.
-- Times are `datetime('now')` (UTC text). JSON lists are stored as `TEXT`.
-
-### Text normalization (`normalize_text.py`)
-
-The database stores normalized text. The untouched Tavily reply is kept in
-`search.raw_response` so text can be re-derived without new searches.
-
-- `normalize_text(text: str | None) -> str | None`. `None` stays `None`. Steps:
-  `\r\n`/`\r` → `\n`; `unicodedata.normalize("NFKC")` (fullwidth `＆` → `&`,
-  NBSP → space); curly quotes `‘ ’ ‚ ‛` → `'` and `“ ” „ ‟` → `"`; delete
-  control characters `[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]` (keep `\t`, `\n`).
-- `normalize_url(url)`: strip surrounding whitespace and delete control
-  characters only. Never rewrite other characters.
-- Every insert of a title, snippet, page text, institution name, alias or city
-  calls `normalize_text`. Every URL insert calls `normalize_url`.
-- Replaces `search_row_format_util.sanitize_for_csv`.
-- Normalizing titles, names and aliases changes some 2b request hashes, so some
-  saved replies won't be hit again. `report_cache_drift.py` measures this first
-  (Phase 1).
-
-### Runs and scope
-
-- One `run` table for every stage. Stage-specific settings go in `args_json`.
-  For 2b that means model, prompt_hash, prompt_version, temperature,
-  thinking_level and cache_only.
-- `db.start_run(conn, stage, args, *, parent_run_id=None, unitids=None, note=None)`
-  inserts the run row, plus `run_scope` rows when `unitids` is given.
-  `db.finish_run(conn, run_id)` sets `finished_at`. A NULL `finished_at` means
-  the run crashed or is still going.
-- `git_state()` moves from `llm_triage.py` to `db.py`. `git_dirty` becomes the
-  number of changed or untracked files (0 = clean, NULL outside git).
-- Every stage CLI takes `--db` (default `config.DATABASE_PATH`), `--unitids`
-  (comma list), `--unitids-file` (a CSV with a `unitid` column, or one id per
-  line) and `--note`. These replace `--input`/`--output`/`--limit`.
-  - Stage 1 with no scope = every institution with `kept = 1`.
-  - Later stages with no scope = everything their input view holds.
-- Stages read **current views**, never a specific earlier run, so any stage can
-  run alone.
-
-## Schema
-
-The migration runner (`triage_store.migrate`, moved to `db.py`) wraps each file
-in `BEGIN`/`COMMIT` with the version bump. Files hold no `PRAGMA` and no
-transaction statements.
-
-### 0003 (Phase 1): runs, institutions, protection of the paid tables
-
-```sql
-CREATE TABLE run (
-    run_id INTEGER PRIMARY KEY,
-    stage TEXT,              -- schema.STAGES: '0','1','2a','2b','3','4pre','pipeline'
-    parent_run_id INTEGER REFERENCES run(run_id),  -- the pipeline run, if any
-    args_json TEXT,
-    git_commit TEXT,
-    git_dirty INTEGER,
-    started_at TEXT DEFAULT (datetime('now')),
-    finished_at TEXT,
-    note TEXT
-) STRICT;
-
-CREATE TABLE institutions (
-    unitid INTEGER PRIMARY KEY,
-    run_id INTEGER REFERENCES run(run_id),   -- last Stage 0 run that wrote it
-    institution_name TEXT,                   -- IPEDS INSTNM
-    aliases TEXT,                            -- JSON list of official IPEDS aliases, IPEDS order
-    official_website TEXT,                   -- IPEDS WEBADDR
-    city TEXT,
-    miles_to_hartford REAL,
-    kept INTEGER,                            -- 1 = searched by Stage 1
-    exclusion_reason TEXT                    -- schema.INSTITUTION_EXCLUSION_REASONS; NULL if kept
-) STRICT;
-
-CREATE TABLE run_scope (
-    run_id INTEGER REFERENCES run(run_id),
-    unitid INTEGER REFERENCES institutions(unitid),
-    PRIMARY KEY (run_id, unitid)
-) STRICT;
-
--- plus BEFORE DELETE triggers on llm_triage_prompt and llm_triage_response
-```
-
-### 0004 (Phase 2): Stage 1 and 2a
-
-```sql
-CREATE TABLE search (               -- fact: one row per Tavily search() call
-    search_id INTEGER PRIMARY KEY,
-    run_id INTEGER REFERENCES run(run_id),
-    unitid INTEGER REFERENCES institutions(unitid),
-    search_query TEXT,
-    params_json TEXT,               -- depth, max_results, country, exclude_domains, raw content flag
-    status TEXT,                    -- schema.SEARCH_STATUSES: ok | no_results | error
-    error TEXT,                     -- str(exception); NULL unless error
-    raw_response TEXT,              -- Tavily's reply as JSON, untouched; NULL on error
-    searched_at TEXT DEFAULT (datetime('now'))
-) STRICT;
-CREATE INDEX search_lookup_idx ON search(unitid, search_query);
-
-CREATE TABLE search_results (       -- fact: one row per (institution, URL)
-    search_result_id INTEGER PRIMARY KEY,
-    unitid INTEGER REFERENCES institutions(unitid),
-    first_search_id INTEGER REFERENCES search(search_id),
-    result_url TEXT,
-    result_title TEXT,
-    result_score REAL,
-    raw_content_status TEXT,        -- schema.RAW_CONTENT_STATUSES: succeeded | empty | missing
-    result_raw_content TEXT,        -- NULL unless succeeded
-    UNIQUE (unitid, result_url)
-) STRICT;
-
-CREATE TABLE search_result_snippet (  -- fact: one snippet per (result, search)
-    search_result_id INTEGER REFERENCES search_results(search_result_id),
-    search_id INTEGER REFERENCES search(search_id),
-    snippet TEXT,
-    PRIMARY KEY (search_result_id, search_id)
-) STRICT;
-
-CREATE TABLE search_result_rule_decision (  -- derived: Stage 2a
-    search_result_id INTEGER PRIMARY KEY REFERENCES search_results(search_result_id),
-    run_id INTEGER REFERENCES run(run_id),
-    kept INTEGER,
-    exclusion_reason TEXT,          -- schema.RULE_EXCLUSION_REASONS; NULL if kept
-    club_keywords_found TEXT,       -- JSON list
-    ttrpg_keywords_found TEXT       -- JSON list
-) STRICT;
-
--- BEFORE DELETE triggers on search, search_results, search_result_snippet
-
-CREATE VIEW search_result_snippets AS   -- joined in search_id order
-SELECT search_result_id, group_concat(snippet, char(10) || char(10)) AS result_snippet
-FROM (SELECT * FROM search_result_snippet ORDER BY search_result_id, search_id)
-GROUP BY search_result_id;
-
-CREATE VIEW rule_kept AS
-SELECT sr.*, s.result_snippet
-FROM search_results sr
-JOIN search_result_rule_decision rd
-  ON rd.search_result_id = sr.search_result_id AND rd.kept = 1
-LEFT JOIN search_result_snippets s ON s.search_result_id = sr.search_result_id;
-```
-
-(`group_concat` honours the subquery order in practice but SQLite doesn't
-guarantee it before 3.44. Don't depend on snippet order in code or tests.)
-
-### 0005 (Phase 3): Stage 2b
-
-```sql
-DROP TABLE llm_triage_result;   -- keyed to CSV rows; rebuildable, not paid
-DROP TABLE llm_triage_run;
-ALTER TABLE llm_triage_response ADD COLUMN run_id INTEGER REFERENCES run(run_id);
-
-CREATE TABLE triage_decision (      -- derived, kept for every run
-    run_id INTEGER REFERENCES run(run_id),
-    search_result_id INTEGER REFERENCES search_results(search_result_id),
-    input_hash TEXT,
-    attempt INTEGER,                -- NULL when there is no usable reply
-    title_evidence_for_page_type TEXT,
-    url_evidence_for_page_type TEXT,
-    page_type TEXT,
-    page_type_certainty TEXT,
-    title_evidence_for_institution TEXT,
-    url_evidence_for_institution TEXT,
-    institution TEXT,
-    institution_certainty TEXT,
-    status TEXT,                    -- NULL on success; api_error | invalid_output | cache_miss
-    kept INTEGER,
-    exclusion_reason TEXT,          -- schema.TRIAGE_EXCLUSION_REASONS; NULL if kept
-    PRIMARY KEY (run_id, search_result_id),
-    FOREIGN KEY (input_hash, attempt) REFERENCES llm_triage_response(input_hash, attempt)
-) STRICT;
-CREATE INDEX triage_decision_input_hash_idx ON triage_decision(input_hash);
-```
-
-Views:
-- `triage_decision_current`: one row per `search_result_id`. Prefer the latest
-  run whose row has labels (`page_type IS NOT NULL`). If no run labeled it, use
-  the latest row. This way a `--cache-only` `cache_miss` never hides a real label.
-- `candidate`: `rule_kept` rows whose `triage_decision_current.kept = 1`, joined
-  to `institutions` (`institution_name`, `aliases`, `official_website`). Stages
-  3 and 4 read only this view.
-- `triage_run`: `run` rows with `stage = '2b'`, with `args_json` fields pulled
-  out via `json_extract`, for `compare_triage_runs.py`.
-
-### 0006 (Phase 4): Stage 3 and the Stage 4 pre-signal
-
-```sql
-CREATE TABLE page_fetch (           -- fact: one row per fetch attempt
-    page_fetch_id INTEGER PRIMARY KEY,
-    run_id INTEGER REFERENCES run(run_id),
-    url TEXT,
-    method TEXT,                    -- schema.FETCH_METHODS: tavily_extract | playwright
-    status TEXT,                    -- schema.FETCH_STATUSES: succeeded | succeeded_empty |
-                                    --   failed_per_url | failed_exception | no_response_entry
-    content TEXT,                   -- NULL unless succeeded
-    raw_response TEXT,              -- extract reply JSON, untouched; NULL for playwright
-    error TEXT,
-    fetched_at TEXT DEFAULT (datetime('now'))
-) STRICT;
-CREATE INDEX page_fetch_lookup_idx ON page_fetch(url, method);
-
-CREATE TABLE rendered_search_result (   -- derived, one row per candidate handled
-    search_result_id INTEGER PRIMARY KEY REFERENCES search_results(search_result_id),
-    run_id INTEGER REFERENCES run(run_id),
-    content_source TEXT,            -- schema.CONTENT_SOURCES: search | extract | playwright | none
-    page_fetch_id INTEGER REFERENCES page_fetch(page_fetch_id)  -- set iff extract/playwright
-) STRICT;
-
-CREATE TABLE contact_signal (       -- derived: regex pre-signal for the Stage 4 LLM
-    search_result_id INTEGER PRIMARY KEY REFERENCES search_results(search_result_id),
-    run_id INTEGER REFERENCES run(run_id),
-    has_contact_signal INTEGER,
-    emails TEXT,                    -- JSON list
-    discord_invites TEXT            -- JSON list
-) STRICT;
-
--- BEFORE DELETE trigger on page_fetch
-
-CREATE VIEW search_result_content AS
-SELECT r.search_result_id, r.content_source,
-       CASE r.content_source
-           WHEN 'search' THEN sr.result_raw_content
-           WHEN 'none'   THEN NULL
-           ELSE pf.content
-       END AS content
-FROM rendered_search_result r
-JOIN search_results sr ON sr.search_result_id = r.search_result_id
-LEFT JOIN page_fetch pf ON pf.page_fetch_id = r.page_fetch_id;
-```
-
-`rendered_search_result` has a row for every candidate Stage 3 handled,
-including `content_source = 'search'` (text stays in
-`search_results.result_raw_content`, never copied) and `'none'`. No row means
-"not handled yet", which is how resume finds the work left.
-
-### 0007 (Phase 5): debugging views
-
-- `institution_progress`: one row per institution. Columns: `kept`, and counts
-  of searches, search errors, results, `rule_kept`, candidates, rendered and
-  with a contact signal.
-- `search_result_overview`: one row per search result. It replaces the wide CSV
-  as the audit trail. Columns: institution name, URL, title, search query, rule
-  kept/reason, current triage kept/reason/page_type/institution/status,
-  content_source, `length(content)`, `has_contact_signal`.
-
-## Stage behaviour
-
-- **Stage 0** reads IPEDS as today. It writes every institution, kept or not,
-  with the first matching exclusion rule from
-  `docs/stages/stage0_build_institution_dataset.md` as the reason. It upserts
-  (`INSERT … ON CONFLICT(unitid) DO UPDATE`), because rows are referenced by
-  fact tables and can't be deleted. Unitids no longer in IPEDS get `kept = 0`,
-  `exclusion_reason = 'missing_from_source'`. The whole run is one transaction.
-  `aliases` is a JSON list in the order the current `|` splitting yields. The
-  excluded-name rule checks the institution name and official aliases only
-  (generated aliases are gone). `generated_aliases` and its printed count are
-  removed.
-- **Stage 1**, for each in-scope institution and each query template
-  (`template.format(name=institution_name)`):
-  - Skip on a cache hit.
-  - Otherwise call Tavily. In one transaction, write the `search` row. Then, for
-    each hit with a URL: `INSERT OR IGNORE` into `search_results` (the first
-    sighting's title, score and content win), and `INSERT OR IGNORE` the
-    snippet row.
-  - Status: `error` if the call raised, `no_results` if it returned no hit with
-    a URL, else `ok`.
-  - Sentinel rows, `is_sentinel` and `REASON_SENTINEL_ROW` are removed.
-  - The credit guard estimates only uncached searches.
-- **Stage 2a** applies today's rules to in-scope `search_results` plus
-  `search_result_snippets`, and replaces their rule decision rows.
-  `exclusion_reason` is the bare reason (`pdf`, not `discard_pdf`).
-- **Stage 2b** builds a triage input for each in-scope `rule_kept` row. It
-  calls or reuses a reply as today, and inserts one `triage_decision` per row
-  per run. A new reply and its decision row are written in one transaction;
-  a cache hit writes only the decision row.
-  - `build_triage_input` reads `institution_name`, the JSON `aliases` and
-    `official_website`. It must produce byte-identical requests to today's CSV
-    path for the same text (see Testing).
-  - The 2b CSV output is removed. `--cache-only` stays.
-- **Stage 3** is today's `render_row` logic over in-scope `candidate` rows that
-  have no `rendered_search_result` row.
-  - Each extract or Playwright call first checks `page_fetch` for a hit on
-    `(url, method)` and reuses it.
-  - Every real attempt is a `page_fetch` row. The rule that picks the final
-    text stays in Python.
-  - The fetch rows and the `rendered_search_result` row for one result commit
-    together.
-  - The old `extract_status`/`render_status` columns are no longer stored; they
-    can be derived from `page_fetch`.
-- **Stage 4 pre-signal** runs `extract_contact_info.py`'s regexes over
-  `search_result_content` plus snippets for in-scope candidates and replaces
-  their `contact_signal` rows.
-
-## Run wrapper (`run_pipeline.py`)
-
-- **Scope:** `--sample N --seed S`, or `--unitids` / `--unitids-file`.
-  - Sampling draws from `institutions WHERE kept = 1`, using
-    `random.Random(seed).sample(sorted(unitids), N)`.
-  - The chosen unitids are saved in `run_scope` under a `pipeline` run.
-  - Child stage runs carry `parent_run_id`.
-  - `config.HAS_TTRPG_CLUB_PATH` is retired; a hand-picked list goes through
-    `--unitids-file`.
-- **Stages:** `--stages` (default `1,2a,2b,3,4pre`) runs the stage functions
-  in-process, in order.
-- **Spending:**
-  - Before Stage 1, estimate uncached searches × credits. Refuse above
-    `MAX_UNCONFIRMED_SEARCH_CREDITS` unless `--yes`.
-  - Before Stage 3, estimate uncached extracts. Refuse above the new
-    `MAX_UNCONFIRMED_EXTRACT_CREDITS` unless `--yes`.
-  - 2b runs `--cache-only` unless `--call-llm` is given. The wrapper prints the
-    number of uncached requests either way.
-- Each stage module exposes `run_stage(conn, *, run_id, unitids, …, clients)`.
-  Clients (Tavily, Gemini, renderer) are injected so tests stay offline.
-
-## Evals
-
-`evals/llm_triage/eval_adapter.py` loads the labeled eval CSV into
-`config.EVAL_DATABASE_PATH` (`data/eval_triage.sqlite`). It creates institutions,
-a synthetic `search` row per URL, `search_results` rows and `kept = 1` rule
-decisions. It first copies `llm_triage_prompt` and `llm_triage_response` from the
-main database (`INSERT OR IGNORE`) so paid replies are reused. Then it runs
-`llm_triage.py --db data/eval_triage.sqlite`.
-
-## Phases
-
-Each phase adds its migration and converts its stages. Stages not yet converted
-keep their CSV code untouched; no CSV↔database bridge is built. Before every
-pending migration, `db.connect` copies the file to
-`data/backups/database-<UTC timestamp>-v<old version>.sqlite` with
-`sqlite3.Connection.backup`. `connect` also sets `PRAGMA foreign_keys = ON`,
-`journal_mode = WAL`, `busy_timeout = 5000` and `row_factory = sqlite3.Row`.
-
-1. **Foundation and Stage 0.**
-   - Work: `db.py` (connect, migrate, backup, runs, `check_value`, `git_state`),
-     `normalize_text.py`, migration 0003, `schema.py` allowed-value tuples, and
-     Stage 0 writing `institutions`.
-   - Also `report_cache_drift.py` (read-only): for each saved
-     `triage_input_json`, apply the normalizers. Print how many distinct
-     `input_hash` values would change, with 10 examples.
-   - Done when: tests pass, and the set of kept unitids equals the unitids in
-     `data/institutions.csv` (if present).
-   - **Stop and show the user the drift count before Phase 2.**
-2. **Stage 1 and 2a**: migration 0004, `fetch_candidates.py`,
-   `rule_based_filtering.py`, `stage_cli.py`.
-3. **Stage 2b**: migration 0005, `llm_triage.py`, `triage_store.py`,
-   `filter_candidates.py`, `compare_triage_runs.py` (compares two `run_id`s by
-   `search_result_id` and warns if a run is unfinished), eval adapter.
-4. **Stage 3 and the 4 pre-signal**: migration 0006, `render_candidates.py`,
-   `extract_contact_info.py`.
-5. **Wrapper and cleanup**:
-   - migration 0007, `run_pipeline.py`;
-   - delete `search_row_format_util.py`, the CSV paths in `config.py`, the CSV
-     column lists and `require_columns` in `schema.py`, and
-     `report_cache_drift.py`;
-   - update every doc in the header, and AGENTS.md: the commands become
-     `python run_pipeline.py --sample 3 --stages 1`, "keep" means `kept = 1`,
-     and `--db` replaces `--input`/`--output`.
-
-After each phase: `python -m pytest -q` passes, and the phase's docs are
-updated in the same change.
-
-## Testing
-
-- Offline only. Use `db.connect(":memory:")` or `tmp_path`, with injected fake
-  clients. Never set `RUN_GEMINI_LIVE_TESTS`. Never run a stage on real data
+- Do one phase at a time. Start a phase only when its dependencies are ticked in
+  Progress.
+- Before editing, check the phase's Current state and file list against the
+  repo. If they differ, stop and report the mismatch with a proposed fix. Do not
+  improvise.
+- Stay inside the phase. Note unrelated problems in your report; do not fix
+  them.
+- When done: run the phase's tests, verify every Done-when item, tick it in
+  Progress, report in at most 5 lines (done / next / needs decision), and wait.
+- No phase is optional.
+- AGENTS.md rules apply throughout: never run Stage 1, 2b or 3 on real data, set
+  `RUN_GEMINI_LIVE_TESTS`, pass `--yes`, or delete `data/database.sqlite`
   without the user's approval.
-- Per phase: migration from a version-2 fixture database keeps every
-  `llm_triage_response` row. Deleting from a fact table raises. Each cache hit
-  makes no client call. A crash mid-run (a fake client raising on call k)
-  followed by a rerun makes no repeat of calls 1..k-1.
-- **Hash parity:** a fixture CSV-style row and its database row give the same
-  `triage_store.input_hash` when the text needs no normalization.
-- `tests/test_docs.py`: `docs/data_flow.md` lists exactly the columns in each
-  table, read with `PRAGMA table_info` from a freshly migrated database.
-- An end-to-end test runs `run_pipeline` on a fake sample and checks
-  `institution_progress` and `search_result_overview`.
-- Replace `tests/test_pipeline_contract.py` (the CSV contract) with that test.
 
-## Out of scope
+## Progress
 
-Bug fixes, CSV export, an `institution_campus` column, URL dedup across
-campuses beyond the `page_fetch` cache, tuning of Stage 3 or of the regexes,
-and building the Stage 4 LLM step.
+- [x] P1 Foundation and Stage 0
+- [ ] P2 Stage 1 and 2a on the database
+- [ ] P3 Stage 2b on the database
+- [ ] P4 Evals on a separate database
+- [ ] P5 Stage 3 and the Stage 4 pre-signal
+- [ ] P6 Run wrapper, debugging views, cleanup
 
-## Sketch only: Stage 4 LLM tables (do not create)
+## 1. Context
 
-To be designed after real Stage 3 output exists:
-- `llm_extract_prompt` and `llm_extract_response`: the same shape as the triage
-  pair, a separate cache keyed by `(input_hash, attempt)`.
-- `extraction_result(run_id, search_result_id, input_hash, attempt, verdict)`,
-  where verdict is `found_club | not_relevant | could_not_find_club`.
-- `club_mention(club_mention_id, run_id, search_result_id, club_name)`.
-- `contact(contact_id, club_mention_id, type, address, vocative)`.
-- `club_contact_view`: one row per contact per mention, with institution and
-  source URL.
-- Committed per model call. Reads `candidate`, `search_result_content` and
-  `contact_signal`.
+- **Goal:** replace every CSV handoff between stages with tables in
+  `data/database.sqlite`, so the stages that spend money (Stage 1 searches,
+  Stage 2b model calls, Stage 3 fetches) commit after each call and skip work
+  already done on a rerun.
+- **Non-goals:** bug fixes; CSV export; an `institution_campus` column; changing
+  the 2b prompt, labels or model, or Stage 3's fetch rules; building the Stage 4
+  LLM step (sketch at the end); URL dedup across campuses beyond the
+  `page_fetch` cache.
+- **Baseline:** branch `tavily-only`, HEAD `da54730`; P1 is commit `5679a7f`.
+  361 tests passed, 2 skipped, at the end of P1. Untracked and not part of the
+  work: `.claude/skills/refactor-plan/`,
+  `specs/backlog/proposed_sql_database_schema.md`.
+- **Repo orientation:** stage scripts are top-level modules, run as
+  `python x.py`: `build_institution_dataset.py` (Stage 0), `fetch_candidates.py`
+  (1), `rule_based_filtering.py` (2a), `llm_triage.py` + `triage_store.py` +
+  `gemini_client_util.py` (2b), `filter_candidates.py` (runs 2a then 2b),
+  `render_candidates.py` (3), `extract_contact_info.py` (4). `db.py` opens the
+  database and runs migrations; `migrations/NNNN_name.sql` is the schema;
+  `schema.py` holds decision values; `config.py` constants and paths;
+  `docs/` describes code at HEAD; `evals/llm_triage/` the 2b eval harness;
+  `tests/` offline tests (`data/` is gitignored).
+- **Commands:** build: none. All tests: `python -m pytest -q` (venv active:
+  `source .venv/bin/activate`). One test: `python -m pytest -q tests/test_db.py -k name`.
+  Lint/typecheck: none configured.
+- **Conventions:**
+  - Open the database only with `db.connect`; tests use `db.connect(":memory:")`
+    or `tmp_path`. Rows are `sqlite3.Row`: compare `tuple(row)`, never a row to a
+    tuple.
+  - Constraints: primary keys, foreign keys, `UNIQUE(unitid, result_url)` on
+    `search_results`, and `llm_triage_response`'s key. No `NOT NULL`, no other
+    `UNIQUE`, **no `CHECK`** (SQLite can't alter one). New tables are `STRICT`.
+  - Allowed values are tuples in `schema.py`, checked before insert with
+    `db.check_value(field, value, allowed)`. Times are `datetime('now')`; JSON
+    lists are `TEXT`.
+  - Every title, snippet, page text, name, alias and city is stored through
+    `normalize_text.normalize_text`; every URL through `normalize_url`.
+  - Each stage module exposes `run_stage(conn, *, run_id, unitids, ...)` with
+    network clients passed as arguments (`unitids=None` means no scope), plus a
+    CLI taking `--db`, `--note`, `--unitids`, `--unitids-file`. Tests inject fakes
+    and never touch the network.
+  - Each phase that adds tables adds one `#### \`table\`` section per table to
+    `docs/data_flow.md` (a bullet per column); `tests/test_docs.py` fails on a
+    missing or extra column. `llm_triage_*` tables are documented in the Stage 2
+    doc. Views are not checked.
+  - A migration is a new file numbered next after `db.migration_files()`; never
+    edit a shipped one. Tests must not hard-code the latest version number.
+  - `triage_store`'s hash uses `TRIAGE_TEMPERATURE` as the int `0`; a REAL column
+    reads back `0.0`, which hashes differently. Rebuild requests from config, not
+    from a stored row.
+
+- **Glossary:**
+  - *Stage* is a pipeline stage (0, 1, 2a, 2b, 3, 4); *phase* is a step of this
+    plan.
+  - *Fact table*: costs money or network time to fill. Insert-only, protected by
+    a `BEFORE DELETE` trigger named `<table>_no_delete` that raises
+    `fact table: costs money to recreate`. Today `llm_triage_prompt` and
+    `llm_triage_response`; later `search`, `search_results`,
+    `search_result_snippet`, `page_fetch`.
+  - *Derived table*: decisions computed from facts (`institutions`,
+    `search_result_rule_decision`, `triage_decision`, `rendered_search_result`,
+    `contact_signal`). A rerun replaces the rows in its scope in one
+    transaction, except `triage_decision`, which keeps every run.
+  - *Cache hit*: a fact row with the lookup key and a successful status; the
+    stage makes no call. Failures are stored but never hit. `--refresh` ignores
+    hits.
+  - *Scope*: the unitids a run is limited to (`run_scope`). None means
+    everything the stage's input view holds; Stage 1 with none means every
+    institution with `kept = 1`.
+  - *Kept*: `kept = 1`. A 2b row whose call failed (`api_error`,
+    `invalid_output`, `cache_miss`) is kept with blank labels (fail open).
+  - *Candidate*: a result kept by 2a and by its current 2b decision (view
+    `candidate`, created in P3). Stages 3 and 4 read only candidates.
+  - *Schema file*: `specs/backlog/sqlite_migration_schema.md`, the DDL and view
+    definitions for migrations 0004 to 0007.
+- **Decisions made:**
+  - SQLite only; migrate the existing file rather than start a new one, because
+    it holds paid replies. Existing `data/*.csv` are ignored and deleted by the
+    user after the migration.
+  - Cache keys: Stage 1 `(unitid, search_query)`, 2b `(input_hash, attempt)`,
+    Stage 3 `(url, method)`. Search and fetch keys omit settings so a tweak
+    doesn't re-spend credits on every institution; LLM keys are the exact
+    request hash.
+  - Separate LLM caches per task (triage now, extraction later): different
+    models and jobs, so sharing buys nothing.
+  - Keep every 2b decision, told apart by `run_id` and `input_hash`. "Current"
+    is the latest run whose row has labels, else the latest row, so a
+    `--cache-only` miss never hides a real label.
+  - Keep an explicit `kept` flag beside `exclusion_reason`, for clarity.
+  - Drop `generated_aliases`: only Stage 0's excluded-name check read it, and
+    the check keeps the same 2,815 institutions without it.
+  - Keep Tavily's untouched reply in `search.raw_response` so text can be
+    re-normalized without new searches.
+  - Commit granularity: Stage 1 per search call; 2b per model call (a new
+    reply and its decision row in one transaction); Stage 3 per result (its
+    fetch rows and rendered row together); deterministic stages once per run.
+  - Normalization changes some 2b request hashes. P1 measured 4 of 149 saved
+    replies (curly apostrophes in titles) that stop matching. Accepted.
+  - The Stage 4 regex step stays as a pre-signal (`contact_signal`) for the
+    future LLM step. Evals use their own database. CSV export is out of scope.
+- **Assumptions to confirm:**
+  - No CSV bridge: after P2 Stages 3 and 4 have no CSV producer, so the full
+    pipeline can't run end to end until P5. Their unit tests use fixture CSVs
+    and keep passing. Confirm this window is acceptable.
+  - Stage 3's credit estimate is a constant in `config.py` set at 1 credit per
+    URL (an upper bound) until the user gives Tavily's extract pricing.
+  - `run_pipeline.py --seed` defaults to a random value that is printed and
+    stored in the run's `args_json`.
+
+
+## 2. Strategy
+
+Add each stage's tables and `run_stage` beside the old CSV code, convert one
+stage group per phase, and delete the CSV code last (P6). The order follows the
+data: Stages 1 and 2a, then 2b, then Stage 3 and the 4 pre-signal, because each
+reads the previous stage's tables. Each phase adds one migration and keeps its
+own tests green; unconverted stages keep their CSV code and CSV unit tests until
+their phase. `db.connect` backs up an old database before applying a migration,
+and the fact-table triggers make accidental deletes fail.
+**Rejected alternatives:** a CSV-to-database bridge during the migration (code
+deleted a phase later); a new database file (would copy paid replies); `CHECK`
+constraints (can't be altered in place); one shared LLM cache (no benefit across
+different jobs); updating `result_snippet` in place on repeat URLs (breaks
+insert-only facts).
+
+## 3. Phase graph
+
+```mermaid
+flowchart TD
+    P1["Foundation and Stage 0"] --> P2["Stage 1 and 2a"]
+    P2 --> P3["Stage 2b"]
+    P3 --> P4["Evals database"]
+    P3 --> P5["Stage 3 and pre-signal"]
+    P4 --> P6["Wrapper and cleanup"]
+    P5 --> P6
+```
+
+Solid border = required. Arrow A → B means B needs A.
+
+## 4. Phases
+
+### P1 — Foundation and Stage 0 (done)
+
+**Purpose:** add the shared database layer and move Stage 0 to the
+`institutions` table. **Depends on:** none. **Necessity:** required.
+**If skipped:** no later phase has a database layer, runs or institutions.
+**Current state (at start):** `triage_store.py` owned `connect`/`migrate`; Stage
+0 wrote `data/institutions.csv`. **Target state (reached):** the files below
+exist and Stage 0 fills `institutions`.
+
+**Changes** (as built; read the files, not this summary, for details)
+
+| Action | Path | What changes |
+|---|---|---|
+| add | `db.py`, `normalize_text.py`, `migrations/0003_create_runs_and_institutions.sql` | `connect` (WAL, foreign keys, `sqlite3.Row`, backup before migrating a non-empty file to `<db dir>/backups/`), `migrate`, `check_value`, `git_state`, `start_run`, `finish_run`; `normalize_text`/`normalize_url`; tables `run`, `institutions`, `run_scope` and delete triggers on `llm_triage_prompt`/`llm_triage_response` |
+| add | `report_cache_drift.py` | read-only count of saved replies whose hash normalization changes; deleted in P6 |
+| modify | `build_institution_dataset.py`, `schema.py`, `stage_cli.py` | Stage 0 upserts every institution with `kept`/`exclusion_reason`; `generate_aliases` removed; `STAGES` and institution reasons; `add_database_arguments` |
+| modify | `triage_store.py`, `llm_triage.py` | re-export `db.connect`/`migrate`/`DatabaseTooNew`; `llm_triage.git_state` wraps `db.git_state` and stays boolean |
+
+**Tests:** added `tests/test_db.py`, `test_normalize_text.py`,
+`test_report_cache_drift.py`; rewrote `test_build_institution_dataset.py`;
+`test_docs.py` checks each doc against its own tables.
+
+**Done when**
+
+- [x] `python -m pytest -q` exits 0 (361 passed, 2 skipped)
+- [x] Stage 0 on the real IPEDS file keeps the same 2,815 unitids as `data/institutions.csv`
+- [x] A copy of the real database migrates with all 149 replies, a backup, and deletes refused
+
+**State later phases rely on:** the real `data/database.sqlite` is still at
+schema version 2. The first `db.connect` on it backs it up and migrates it.
+Stage 0 has not been run against it.
+
+### P2 — Stage 1 and 2a on the database
+
+**Purpose:** Stage 1 searches and Stage 2a rule filtering read and write
+tables, committing after each Tavily call. **Depends on:** P1 — needs
+`institutions`, `run`, `db.py` and `normalize_text.py`. **Necessity:** required.
+**If skipped:** no search results exist in the database, so P3 to P5 have
+nothing to read.
+**Current state:** `fetch_candidates.main` reads an institutions CSV and writes
+`search_results.csv` with sentinel rows; `rule_based_filtering.run_rule_based_filter`
+is CSV-to-CSV and uses `is_sentinel`; `filter_candidates.main` runs 2a, then 2b
+(CSV); `stage_cli.py` has `build_parser` (`--input`/`--output`) and
+`add_database_arguments`. **Target state:** migration 0004 applied;
+`fetch_candidates.run_stage` and `rule_based_filtering.run_stage` exist; Stage 1
+is skipped per `(unitid, search_query)` cache hit; no sentinel rows. 2b, 3 and 4
+keep their CSV code, with no upstream producer until P3 and P5.
+
+**Changes** (DDL and behavior: schema file, 0004 and "Stage behaviour")
+
+| Action | Path | What changes |
+|---|---|---|
+| add | `migrations/0004_create_search_tables.sql` | `search`, `search_results`, `search_result_snippet`, `search_result_rule_decision`; views `search_result_snippets`, `rule_kept`; `<table>_no_delete` triggers on the three fact tables |
+| modify | `schema.py` | add `SEARCH_STATUSES`, `RAW_CONTENT_STATUSES`, `RULE_EXCLUSION_REASONS` (`DISCARD_REASONS` minus `sentinel_row`); CSV lists stay |
+| modify | `stage_cli.py` | add `add_scope_arguments(parser)` and `resolve_scope(args)` returning a list of unitids or None (`--unitids` comma list; `--unitids-file` CSV with a `unitid` column or one id per line; an unknown unitid is an error) |
+| modify | `fetch_candidates.py` | CSV `main`, sentinels and `SearchResult.merge` replaced by `run_stage(conn, *, run_id, unitids, templates, excluded_domains, search, refresh=False)` with `search` an injected callable; `estimate_search_credits` counts only uncached searches; refuses, naming `build_institution_dataset.py`, if `institutions` has no kept rows; CLI: `--db --note --unitids --unitids-file --yes --refresh` |
+| modify | `rule_based_filtering.py` | `run_stage(conn, *, run_id, unitids, keyword_lists)` replaces the CSV runner; sentinel checks removed; reasons are bare (`pdf`) |
+| modify | `filter_candidates.py` | CLI takes the database options and runs 2a only; 2b rejoins in P3 |
+| modify | docs, `AGENTS.md` | `data_flow.md`: sections for the four new tables; Stage 1 and 2 docs (statuses and resume replace sentinels; the 2b CSV text stays until P3); `architecture.md`; `README.md`; `AGENTS.md` sample command `--limit 3` becomes `--unitids <id>` |
+
+**Tests**
+
+- Run: `python -m pytest -q` — all pass
+- Add: `tests/test_stage_cli.py` — scope parsing, bad ids, both file formats
+- Modify: `tests/test_fetch_candidates.py` — rewrite with an injected fake
+  `search` and `db.connect(":memory:")`. A hit makes no call. A fake raising on
+  call k, then a rerun, repeats none of calls 1..k-1. Errors are stored and
+  retried. `no_results` status. One URL from two queries keeps the first title
+  and two snippet rows. Text is normalized and `raw_response` stored. The credit
+  estimate skips cached searches. A fact-table delete is refused.
+- Modify: `tests/test_rule_based_filtering.py` — same rules on table rows; a
+  rerun replaces only in-scope decisions; remove the `is_sentinel` import and
+  its two tests (sentinels no longer exist)
+- Modify: `tests/test_pipeline_contract.py` — start from a fixture
+  `filtered_candidates.csv` and run Stages 3 and 4 only; the Stage 1
+  credit-cap tests move to `test_fetch_candidates.py`
+- Modify: `tests/test_filter_candidates.py` — 2a only
+- Delete: none
+
+**Done when**
+
+- [ ] `python -m pytest -q` exits 0
+- [ ] `grep -n "is_sentinel\|ERROR_URL\|NO_RESULTS_PREFIX\|sanitize_for_csv" fetch_candidates.py rule_based_filtering.py` prints nothing
+- [ ] `python fetch_candidates.py --db /tmp/p2_empty.sqlite` exits non-zero naming `build_institution_dataset.py`, with no Tavily call
+
+### P3 — Stage 2b on the database
+
+**Purpose:** Stage 2b reads kept results from tables and records every run's
+decisions, reusing saved replies. **Depends on:** P2 — needs `search_results`,
+`rule_kept` and `run_scope`. **Necessity:** required. **If skipped:** Stage 3
+has no `candidate` view, and 2b stays a CSV script with no upstream producer.
+**Current state:** `llm_triage.run_llm_triage` reads the 2a CSV, writes the 2b
+CSV, and saves `llm_triage_run`/`llm_triage_result` through
+`triage_store.save_run`; `compare_triage_runs.py` reads those tables.
+**Target state:** migration 0005 applied; `llm_triage.run_stage` writes one
+`triage_decision` per in-scope result per run; the view `candidate` exists. The
+eval harness (`evals/llm_triage/`) is unusable until P4; it has no tests.
+
+Before editing, with the current code, compute
+`triage_store.input_hash(gemini_client_util.build_request(llm_triage.build_triage_input(row)))`
+for the fixture row of the parity test, and hard-code that hash in the test.
+
+**Changes** (DDL: schema file, 0005. Document `triage_decision` in
+`data_flow.md`: `test_docs.py` treats only `llm_triage_*` tables as Stage 2 ones)
+
+| Action | Path | What changes |
+|---|---|---|
+| add | `migrations/0005_create_triage_decisions.sql` | drop `llm_triage_result` and `llm_triage_run` (rebuildable, not paid); `ALTER TABLE llm_triage_response ADD COLUMN run_id`; `triage_decision` + index; views `triage_decision_current`, `candidate`, `triage_run` |
+| modify | `schema.py` | add `TRIAGE_EXCLUSION_REASONS` (bare: `wrong_institution`, `wrong_page_type`, `wrong_institution_and_wrong_page_type`) and `TRIAGE_STATUSES`; drop `TRIAGE_RUN_FIELDNAMES`, `TRIAGE_RESULT_*`; keep the label, enum and usage lists |
+| modify | `triage_store.py` | drop `save_run`; `put_response` stores `run_id`; add `save_decision`; hash functions unchanged |
+| modify | `llm_triage.py` | `build_triage_input` takes a table row (`institution_name`, JSON `aliases`, `official_website`, `result_url`, `result_title`) and returns the same dict as before; `run_stage(conn, *, run_id, unitids, send_request, cache_only)`; CSV reading and writing, `result_row`, `is_triage_candidate` and the `search_row_format_util` import removed; CLI: `--db --cache-only --note` and scope options |
+| modify | `filter_candidates.py` | run 2a, then 2b, each as its own `run` row |
+| modify | `compare_triage_runs.py` | read `triage_run` and `triage_decision` joined to `search_results`; match by `search_result_id`; warn when a run has no `finished_at` |
+| modify | docs | Stage 2 doc (replace the saved-replies, runs and database-columns text); `data_flow.md`: `triage_decision`; `architecture.md` |
+
+**Tests**
+
+- Run: `python -m pytest -q` — all pass
+- Add (in `tests/test_llm_triage.py`): hash parity against the hard-coded hash.
+  `--cache-only` miss stores `cache_miss`, kept, no call. A crash after k
+  replies, then a rerun, calls only for the rest. Each run adds decision rows
+  and keeps earlier runs. `triage_decision_current` prefers a labeled row over a
+  later `cache_miss`. `candidate` drops triage-dropped rows and keeps
+  `api_error` rows. A v3 database with replies migrates with every row intact.
+- Modify: `tests/test_llm_triage.py` (CSV run tests become database tests with
+  an injected `send_request`; pure-function tests stay),
+  `tests/test_triage_store.py` (remove `save_run` tests; add decision and
+  `run_id` tests), `tests/test_compare_triage_runs.py`,
+  `tests/test_filter_candidates.py`
+- Delete: none
+
+**Done when**
+
+- [ ] `python -m pytest -q` exits 0
+- [ ] `grep -rn "llm_triage_result\|llm_triage_run\|save_run" --include=*.py --exclude-dir=.venv --exclude-dir=tests .` prints nothing
+- [ ] `python -m pytest -q tests/test_llm_triage.py -k parity` passes
+
+### P4 — Evals on a separate database
+
+**Purpose:** run the 2b eval against its own database instead of CSVs.
+**Depends on:** P3 — needs `triage_decision` and the table-based
+`build_triage_input`. **Necessity:** required. **If skipped:** the eval harness
+stays broken, and P6 cannot delete the CSV column lists it imports.
+**Current state:** `evals/llm_triage/eval_adapter.py` turns the labeled eval CSV
+and `data/institutions.csv` into a 2a-shaped CSV; `eval_scorer.py` scores the 2b
+CSV that `llm_triage.py` wrote; `config.py` has no eval database path.
+**Target state:** the adapter builds `config.EVAL_DATABASE_PATH`; `llm_triage.py
+--db` labels it; the scorer reads its decisions.
+
+**Changes**
+
+| Action | Path | What changes |
+|---|---|---|
+| modify | `config.py` | add `EVAL_DATABASE_PATH = "./data/eval_triage.sqlite"` |
+| modify | `evals/llm_triage/eval_adapter.py` | load the labeled eval CSV into the eval database: one institution per distinct name (synthetic negative `unitid`s; aliases and website from `--institutions-db`, default the main database opened read-only, else blank as today), one synthetic `search` row, one `search_results` row per eval row (`raw_content_status` `missing`), `kept = 1` rule decisions; first copy `llm_triage_prompt` and `llm_triage_response` from the main database (`INSERT OR IGNORE`) so paid replies are reused; fail on a duplicate (institution, url); keep the `domain_relation` mismatch report |
+| modify | `evals/llm_triage/eval_scorer.py` | `--db` replaces the 2b CSV argument; rows come from `triage_decision_current` joined to `search_results` and `institutions`, shaped as before (`decision` is `keep` or `discard_<reason>`, `triage_status` blank on success) so `score()` is unchanged; the labeled CSV stays |
+| modify | `pyproject.toml` | add `evals/llm_triage` to `[tool.pytest.ini_options] pythonpath` so tests can import the scripts |
+
+**Tests**
+
+- Run: `python -m pytest -q` — all pass
+- Add: `tests/test_eval_adapter.py` — rows and decisions created; replies copied
+  once; a rerun changes nothing; duplicates rejected; a normal `llm_triage.run_stage`
+  with a fake `send_request` makes no call for a copied reply
+- Add: `tests/test_eval_scorer.py` — `false_drop`, `missed_drop`, `label_only`
+  and `call_failed` from database rows
+- Modify / Delete: none
+
+**Done when**
+
+- [ ] `python -m pytest -q` exits 0
+- [ ] `grep -n "csv" evals/llm_triage/eval_adapter.py` shows only the labeled eval file being read
+
+### P5 — Stage 3 and the Stage 4 pre-signal
+
+**Purpose:** Stage 3 fetches missing page text for candidates and the regex
+pre-signal runs over the result, both from tables. **Depends on:** P3 — needs
+the `candidate` view. **Necessity:** required. **If skipped:** nothing consumes
+candidates, so the pipeline cannot reach contact extraction.
+**Current state:** `render_candidates.main` reads the 2a CSV and writes
+`rendered_results.csv`; `extract_contact_info.main` reads that CSV;
+`tests/test_pipeline_contract.py` chains the two over a fixture CSV.
+**Target state:** migration 0006 applied; `render_candidates.run_stage` and
+`extract_contact_info.run_stage` exist; every fetch attempt is a `page_fetch`
+row; a rerun skips results that have a `rendered_search_result` row.
+
+**Changes** (DDL and rules: schema file, 0006 and "Stage behaviour")
+
+| Action | Path | What changes |
+|---|---|---|
+| add | `migrations/0006_create_stage3_tables.sql` | `page_fetch`, `rendered_search_result`, `contact_signal`; view `search_result_content`; `page_fetch_no_delete` trigger |
+| modify | `schema.py` | add `FETCH_METHODS`, `FETCH_STATUSES`, `CONTENT_SOURCES` |
+| modify | `config.py` | add `EXTRACT_CREDITS_PER_URL = 1` and `MAX_UNCONFIRMED_EXTRACT_CREDITS` |
+| modify | `render_candidates.py` | keep `PlaywrightRenderer`, `extract_once`, the `.edu` and short-text rules and the content-source choice; replace the CSV `main`, `output_fieldnames`, `check_input_columns`, `sanitize_for_csv` (use `normalize_text`) and `is_sentinel` with `run_stage(conn, *, run_id, unitids, renderer, extract, refresh=False)` that reads in-scope `candidate` rows, looks up `page_fetch` by `(url, method)` before each fetch, and commits each result's fetch rows and `rendered_search_result` row together; `estimate_extract_credits(conn, unitids)`; CLI with the database options and `--yes`, refusing above the cap |
+| modify | `extract_contact_info.py` | `run_stage(conn, *, run_id, unitids)` scans `search_result_content` plus snippets and replaces in-scope `contact_signal` rows; regexes unchanged; CSV `main` and the `search_row_format_util` import (kept only for its csv size limit) removed |
+| modify | docs | `data_flow.md`: three tables; Stage 3 and 4 docs; `architecture.md` |
+
+**Tests**
+
+- Run: `python -m pytest -q` — all pass
+- Add: `tests/test_pipeline_chain.py` — fake Tavily search, fake 2b `send_request`,
+  fake renderer through Stages 1 to 4 on `:memory:`; asserts rows per table and
+  the `candidate` and `search_result_content` views
+- Modify: `tests/test_render_candidates.py` (database rows; extract hit makes no
+  call; a crash mid-run then a rerun repeats no fetch; a failed attempt is
+  stored and retried; `content_source` cases `search`, `extract`, `playwright`,
+  `none`), `tests/test_extract_contact_info.py` (table rows)
+- Delete: `tests/test_pipeline_contract.py` — its CSV chain is replaced
+
+**Done when**
+
+- [ ] `python -m pytest -q` exits 0
+- [ ] `grep -n "csv" render_candidates.py extract_contact_info.py` prints nothing
+- [ ] `grep -n "sanitize_for_csv\|is_sentinel" render_candidates.py` prints nothing
+
+### P6 — Run wrapper, debugging views, cleanup
+
+**Purpose:** add the sampling wrapper and debugging views, then delete the CSV
+code and temporary tools. **Depends on:** P4 and P5 — every stage and the evals
+must be on the database before the CSV contract goes. **Necessity:** required.
+**If skipped:** no safe sample runs, and the CSV code and `report_cache_drift.py`
+stay as dead weight. **Current state:** all stages have `run_stage` and a
+database CLI; CSV leftovers are `search_row_format_util.py`, the CSV paths and
+`INSTITUTION_FIELDNAMES` and other column lists in `config.py` and `schema.py`,
+`build_parser` and `require_columns`, and `report_cache_drift.py`.
+**Target state:** `run_pipeline.py` works; migration 0007 applied; no CSV
+contract code remains; the docs describe the database.
+
+**Changes** (wrapper behavior: schema file, "Run wrapper"; views: 0007)
+
+| Action | Path | What changes |
+|---|---|---|
+| add | `run_pipeline.py` | `main(argv, conn, clients)`: scope from `--sample N [--seed S]` (drawn from `institutions WHERE kept = 1` with `random.Random(seed).sample(sorted(ids), N)`) or `--unitids`/`--unitids-file`; one `pipeline` run with `run_scope`, children carry `parent_run_id`; `--stages` (default `1,2a,2b,3,4pre`); spend estimates and refusals as specified; 2b is `--cache-only` unless `--call-llm`; prints uncached request counts |
+| add | `migrations/0007_create_debug_views.sql` | views `institution_progress`, `search_result_overview` (columns in the schema file) |
+| delete | `search_row_format_util.py`, `report_cache_drift.py` | no remaining importers (P2, P3 and P5 removed them) |
+| modify | `config.py` | remove CSV path constants (`INSTITUTIONS_CSV`, `HAS_TTRPG_CLUB_PATH`, `DEFAULT_INPUT_CSV`, `SEARCH_RESULTS_CSV`, `DEFAULT_FILTERED_CSV`, `DEFAULT_LLM_FILTERED_CSV`, `RENDERED_RESULTS_CSV`, `DEFAULT_CONTACTS_CSV`) |
+| modify | `schema.py`, `stage_cli.py` | remove the CSV column lists, `rendered_fieldnames` and `require_columns`; keep decision values, enums and the `schema.py` tuples; remove `build_parser` if unused |
+| modify | `AGENTS.md`, `README.md`, `docs/architecture.md`, `docs/data_flow.md`, `docs/stages/*.md`, `docs/known_bugs.md` | describe the database only; commands become `python run_pipeline.py --sample 3 --stages 1`; "keep" means `kept = 1`; `--db` replaces `--input`/`--output`; fix bug entries that name moved functions, without fixing the bugs |
+| delete | `specs/backlog/sqlite_migration.md`, `specs/backlog/sqlite_migration_schema.md`, `specs/backlog/proposed_sql_database_schema.md`, the `specs/README.md` index row | the spec has landed |
+
+**Tests**
+
+- Run: `python -m pytest -q` — all pass
+- Add: `tests/test_run_pipeline.py` — fake clients through `main` on `:memory:`:
+  the same seed gives the same sample; scope is saved; refusals above the Stage 1
+  and Stage 3 caps without `--yes`; 2b runs cache-only without `--call-llm` and
+  makes no Gemini call; child runs point at the pipeline run; a rerun makes no
+  new calls. Views: `institution_progress` counts and `search_result_overview`
+  rows after a run
+- Modify: `tests/test_docs.py` — remove checks of deleted column lists and the
+  `data/institutions.csv` mention; `tests/test_pipeline_chain.py` if it imports
+  removed constants
+- Delete: `tests/test_report_cache_drift.py`
+
+**Done when**
+
+- [ ] `python -m pytest -q` exits 0
+- [ ] `grep -rn "csv" --include=*.py --exclude-dir=.venv --exclude-dir=tests --exclude-dir=evals .` prints nothing except
+      `config.py`'s `load_word_list` helpers and Stage 0's unrelated imports (list each remaining hit in the report)
+- [ ] `grep -rn "search_row_format_util" --include=*.py --exclude-dir=.venv .` prints nothing
+- [ ] `ls search_row_format_util.py report_cache_drift.py specs/backlog/sqlite_migration.md` reports all three missing
+- [ ] `python run_pipeline.py --db /tmp/p6.sqlite --sample 3 --stages 1` refuses, naming the missing institutions, and makes no Tavily call
+
+## Testing rules for every phase
+
+Offline only: injected fake clients; `db.connect(":memory:")` or `tmp_path`.
+Never set `RUN_GEMINI_LIVE_TESTS`, and never run a stage on real data without
+the user's approval. Per phase: a migration test from the previous version's
+database keeps every `llm_triage_response` row; deleting from a fact table
+raises; each cache hit makes no client call.
