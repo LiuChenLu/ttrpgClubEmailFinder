@@ -1,13 +1,27 @@
 """Command-line options shared by the stage scripts.
 
 Every stage that reads and writes a CSV takes --input and --output, so running
-a stage on a sample never requires editing config.py. Has no dependency on the
-tavily package.
+a stage on a sample never requires editing config.py. A stage that has moved to
+the database takes --db and --note instead (`add_database_arguments`). Has no
+dependency on the tavily package.
 """
 
 from __future__ import annotations
 
 import argparse
+
+from config import DATABASE_PATH
+
+
+def add_database_arguments(parser: argparse.ArgumentParser) -> None:
+    """--db and --note, for a stage that reads or writes the database."""
+    parser.add_argument(
+        "--db", dest="database_path", default=DATABASE_PATH,
+        help=f"SQLite database (default: {DATABASE_PATH})",
+    )
+    parser.add_argument(
+        "--note", default=None, help="free text saved on this run's `run` row",
+    )
 
 
 def build_parser(

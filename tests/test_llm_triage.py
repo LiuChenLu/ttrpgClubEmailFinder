@@ -570,7 +570,7 @@ def test_an_invalid_reply_and_its_retry_are_saved_and_replayed_for_free(tmp_path
     attempts = conn.execute(
         "SELECT attempt FROM llm_triage_response ORDER BY attempt"
     ).fetchall()
-    assert attempts == [(1,), (2,)]
+    assert [tuple(row) for row in attempts] == [(1,), (2,)]
 
 
 def test_an_api_error_is_not_saved_so_the_next_run_tries_again(tmp_path):
@@ -624,7 +624,7 @@ def test_cache_only_saves_nothing(tmp_path):
     run_triage(tmp_path, [make_row()], FakeModel(), cache_only=True)
 
     conn = triage_store.connect(str(tmp_path / "database.sqlite"))
-    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 0
 
 
 def test_the_triage_model_column_is_still_written_on_a_replayed_row(tmp_path):
@@ -765,7 +765,7 @@ def test_every_result_input_hash_has_a_saved_reply(tmp_path):
         " WHERE r.input_hash IS NOT NULL AND p.input_hash IS NULL"
     ).fetchone()
 
-    assert orphans == (0,)
+    assert orphans[0] == 0
 
 
 def test_two_unitids_with_the_same_input_have_separate_results_and_one_reply(tmp_path):

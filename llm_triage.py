@@ -16,11 +16,11 @@ from __future__ import annotations
 
 import argparse
 import csv
-import subprocess
 from collections import Counter
 from collections.abc import Callable
 from datetime import datetime, timezone
 
+import db
 import gemini_client_util
 import triage_store
 from config import (
@@ -345,21 +345,11 @@ def result_row(row: dict, result: dict) -> dict:
 def git_state(cwd: str | None = None) -> tuple[str | None, bool | None]:
     """(HEAD commit, whether the working tree has uncommitted changes), so a run
     records which code made it. (None, None) when this isn't a git checkout or
-    git isn't installed. Untracked files count as changes: a new file can change
-    the labels too.
+    git isn't installed. `db.git_state` does the work and counts the files; the
+    Stage 2b run table still stores only whether there were any.
     """
-    try:
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=cwd, capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        status = subprocess.run(
-            ["git", "status", "--porcelain"],
-            cwd=cwd, capture_output=True, text=True, check=True,
-        ).stdout
-    except (OSError, subprocess.CalledProcessError):
-        return None, None
-    return head, bool(status.strip())
+    commit, changed_files = db.git_state(cwd)
+    return commit, None if changed_files is None else changed_files > 0
 
 
 def run_llm_triage(

@@ -1,10 +1,25 @@
 # Stage 0 — `build_institution_dataset.py`
 
-**Output:** `data/institutions.csv`
+**Output:** the `institutions` table of `data/database.sqlite` (columns in
+[`data_flow.md`](../data_flow.md#database-tables)).
 
-Pulls only the relevant columns from the IPEDS database and writes them to a
-CSV. This is the seed list every later stage iterates over — mistakes here
+```bash
+python build_institution_dataset.py [--db data/database.sqlite] [--note "text"]
+```
+
+Pulls only the relevant columns from the IPEDS database and writes one row per
+institution to the table, **kept or not**: a row that matches a filter below has
+`kept = 0` and the first matching rule in `exclusion_reason`
+(`schema.INSTITUTION_EXCLUSION_REASONS`). This is the seed list every later stage
+iterates over (Stage 1 will search the rows with `kept = 1`) — mistakes here
 propagate through the whole pipeline.
+
+A rerun updates rows in place and never deletes one, because other tables point
+at `unitid`. A stored `unitid` that is no longer in the IPEDS file is marked
+`kept = 0`, `exclusion_reason = 'missing_from_source'`. Each run is one
+transaction and is recorded in `run`. Text goes through
+`normalize_text.normalize_text` (and the website through `normalize_url`) before
+it is stored.
 
 ## Things to get right at this stage
 
@@ -19,7 +34,7 @@ propagate through the whole pipeline.
 - **Filtering out institutions that likely do not have a TTRPT club.** Filtering
   is coarsely tuned according to the following rules, which cuts the number of
   institutions by about 50%. If an institution matches any of these rules, it is
-  filtered out. Negative FTE values are treated as missing; missing FTE does not
+  marked not kept (the reason is the first rule that matches, in this order). Negative FTE values are treated as missing; missing FTE does not
   trigger a size-based rule.
   - Inactive: CYACTIVE is not 1.
   - Administrative unit: SECTOR is 0.
@@ -35,22 +50,14 @@ propagate through the whole pipeline.
     alias matches a keyword from excluded_institution_names.txt and FTE is below
     1,500.
 
-IPEDS's `IALIAS` value is normalized into the output `aliases` column using `|`
-between aliases. Semicolons, commas, pipes, slashes, non-space whitespace
+IPEDS's `IALIAS` value is normalized into the `aliases` column as a JSON list in
+IPEDS order. Semicolons, commas, pipes, slashes, non-space whitespace
 characters, and runs of two or more ordinary spaces separate aliases; a single
-ordinary space remains within multi-word aliases. This column contains only
-official IPEDS aliases. Generated shortened forms of institution names are
-stored separately in the output `generated_aliases` column. Recognized
-reductions remove a leading `University of`, a trailing `University` or
-`College`, and produce both intermediate forms for names such as
-`Appalachian University of Art` (`Appalachian University` and `Appalachian`).
-They also remove a trailing `Community College`, remove periods from
-abbreviations such as `St.`, and shorten `Massachusetts` to `Mass` (including
-any institution-type reductions, e.g. `Massachusetts Jacobs University` adds
-`Mass Jacobs University` and `Mass Jacobs`). Generated aliases are deduplicated
-case-insensitively against IPEDS aliases. Both official and generated aliases
-are included in the excluded-name keyword check. After filtering, Stage 0 prints
-how many kept rows have aliases in either column.
+ordinary space remains within multi-word aliases. The column holds only official
+IPEDS aliases: the generated shortened names (`generated_aliases`) are gone,
+because nothing read them except the excluded-name check below, and that check
+keeps the same 2,815 institutions without them. The excluded-name keyword check
+matches the institution name and the official aliases.
 
 No open gaps specific to this stage are tracked yet — if you find one, add it
 here rather than burying it in a commit message.

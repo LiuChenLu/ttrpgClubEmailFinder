@@ -29,8 +29,40 @@ def require_columns(
         raise ValueError(f"{path} is missing columns: {missing}")
 
 
+# --- Database values ----------------------------------------------------------
+
+# The database has no CHECK constraints, so the stages check the values they
+# write against these tuples (`db.check_value`). Add a new value here and
+# nowhere else. The SQLite migration spec lists the tuples later phases add.
+
+# `run.stage`: which stage a run row belongs to.
+STAGES = ("0", "1", "2a", "2b", "3", "4pre", "pipeline")
+
+# `institutions.exclusion_reason`: NULL when the institution is kept. Stage 0
+# gives the first rule that matches, in this order.
+INSTITUTION_REASON_INACTIVE = "inactive"
+INSTITUTION_REASON_ADMIN_UNIT = "admin_unit"
+INSTITUTION_REASON_NOT_EDU = "not_edu"
+INSTITUTION_REASON_SMALL_FOR_LEVEL = "small_for_level"
+INSTITUTION_REASON_TRADE_KEYWORD_SMALL = "trade_keyword_small"
+# A row from an earlier run whose unitid is no longer in the IPEDS file. It is
+# marked, not deleted, because other tables point at it.
+INSTITUTION_REASON_MISSING_FROM_SOURCE = "missing_from_source"
+INSTITUTION_EXCLUSION_REASONS = (
+    INSTITUTION_REASON_INACTIVE,
+    INSTITUTION_REASON_ADMIN_UNIT,
+    INSTITUTION_REASON_NOT_EDU,
+    INSTITUTION_REASON_SMALL_FOR_LEVEL,
+    INSTITUTION_REASON_TRADE_KEYWORD_SMALL,
+    INSTITUTION_REASON_MISSING_FROM_SOURCE,
+)
+
+
 # --- Stage 0: institutions.csv ------------------------------------------------
 
+# Legacy: Stage 0 no longer writes this file (it fills the `institutions` table),
+# but Stage 1 still reads a CSV with these columns until it moves to the
+# database. Deleted with the rest of the CSV contract.
 INSTITUTION_FIELDNAMES = [
     "unitid", "college_name", "aliases", "generated_aliases", "city",
     "distance", "website",

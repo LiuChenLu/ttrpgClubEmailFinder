@@ -91,7 +91,7 @@ def test_connecting_again_keeps_the_saved_replies(tmp_path):
 
     conn = triage_store.connect(path)
 
-    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone() == (1,)
+    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 1
     assert triage_store.schema_version(conn) == latest_version()
 
 
@@ -144,7 +144,8 @@ def test_a_later_migration_file_runs_once_and_keeps_existing_rows(
     insert_response(conn)
     conn.commit()
     conn.close()
-    (migrations_dir / "0003_add_note.sql").write_text(
+    next_file = f"{latest_version() + 1:04d}_add_note.sql"
+    (migrations_dir / next_file).write_text(
         "ALTER TABLE llm_triage_result ADD COLUMN note TEXT;"
     )
 
@@ -152,9 +153,9 @@ def test_a_later_migration_file_runs_once_and_keeps_existing_rows(
 
     assert "note" in columns(conn, "llm_triage_result")
     assert triage_store.schema_version(conn) == latest_version() + 1
-    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone() == (1,)
+    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 1
     conn.close()
-    triage_store.connect(path, str(migrations_dir)).close()  # must not re-apply 0003
+    triage_store.connect(path, str(migrations_dir)).close()  # must not re-apply it
 
 
 def test_a_failing_migration_file_changes_nothing_and_keeps_the_old_version(
@@ -162,7 +163,7 @@ def test_a_failing_migration_file_changes_nothing_and_keeps_the_old_version(
 ):
     path = str(tmp_path / "database.sqlite")
     triage_store.connect(path, str(migrations_dir)).close()
-    broken = migrations_dir / "0003_broken.sql"
+    broken = migrations_dir / f"{latest_version() + 1:04d}_broken.sql"
     broken.write_text(
         "CREATE TABLE half_done (x TEXT); SELECT * FROM does_not_exist;"
     )
@@ -173,7 +174,7 @@ def test_a_failing_migration_file_changes_nothing_and_keeps_the_old_version(
     broken.unlink()
     conn = triage_store.connect(path, str(migrations_dir))
     assert "half_done" not in table_names(conn)
-    assert triage_store.schema_version(conn) == 2
+    assert triage_store.schema_version(conn) == latest_version()
 
 
 def test_a_database_from_newer_code_is_refused(tmp_path):
@@ -187,9 +188,13 @@ def test_a_database_from_newer_code_is_refused(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "extra", ["0004_gap.sql", "0001_repeat.sql", "2_short_number.sql", "0003 spaces.sql"]
+    "extra",
+    ["{gap}_gap.sql", "0001_repeat.sql", "2_short_number.sql", "{next} spaces.sql"],
 )
 def test_misnumbered_or_misnamed_migration_files_are_rejected(migrations_dir, extra):
+    extra = extra.format(
+        gap=f"{latest_version() + 2:04d}", next=f"{latest_version() + 1:04d}"
+    )
     (migrations_dir / extra).write_text("SELECT 1;")
 
     with pytest.raises(ValueError):
@@ -287,9 +292,9 @@ def test_the_prompt_is_stored_once_for_many_replies():
         request = make_request(contents=json.dumps({"title": title}))
         triage_store.put_response(conn, request, 1, DETAILS)
 
-    assert conn.execute("SELECT COUNT(*) FROM llm_triage_prompt").fetchone() == (1,)
-    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone() == (3,)
-    (system_prompt,) = conn.execute("SELECT system_prompt FROM llm_triage_prompt").fetchone()
+    assert conn.execute("SELECT COUNT(*) FROM llm_triage_prompt").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 3
+    (system_prompt,) = tuple(conn.execute("SELECT system_prompt FROM llm_triage_prompt").fetchone())
     assert system_prompt == gemini_client_util.system_prompt()
 
 
@@ -518,6 +523,6 @@ def test_upgrading_a_version_1_database_keeps_replies_and_adds_the_run_tables(
     conn = triage_store.connect(path, str(migrations_dir))
 
     assert triage_store.schema_version(conn) == latest_version()
-    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone() == (1,)
+    assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 1
     assert "llm_triage_run" in table_names(conn)
     assert columns(conn, "llm_triage_result")[0] == "run_id"

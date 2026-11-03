@@ -14,12 +14,15 @@ club.
 
 Sequential file handoff. Each stage is a separate script run that reads the
 previous stage's CSV and writes its own to `data/` (gitignored). Every stage
-except Stage 0 takes `--input` and `--output`. Column lists are in
+except Stage 0 takes `--input` and `--output`; Stage 0 takes `--db` and `--note`.
+Stage 0 is the first stage moved from CSV to the database, and the rest follow
+([`specs/backlog/sqlite_migration.md`](../specs/backlog/sqlite_migration.md)).
+Column lists are in
 [`schema.py`](../schema.py) and described in [data_flow.md](data_flow.md).
 
 | Stage | Script                                                   | Output                          | Doc                                                  |
 | ----- | -------------------------------------------------------- | ------------------------------- | ---------------------------------------------------- |
-| 0     | `build_institution_dataset.py`                           | `data/institutions.csv`         | [stage0](stages/stage0_build_institution_dataset.md) |
+| 0     | `build_institution_dataset.py`                           | `institutions` table of `data/database.sqlite` | [stage0](stages/stage0_build_institution_dataset.md) |
 | 1     | `fetch_candidates.py`                                    | `data/search_results.csv`       | [stage1](stages/stage1_fetch_candidates.md)          |
 | 2     | `filter_candidates.py` (calls `rule_based_filtering.py`, then `llm_triage.py`) | `data/filtered_candidates.csv`, `data/llm_filtered_candidates.csv`, `data/database.sqlite` (2b replies and runs) | [stage2](stages/stage2_filter_candidates.md)         |
 | 3     | `render_candidates.py`                                   | `data/rendered_results.csv`     | [stage3](stages/stage3_render_candidates.md)         |
@@ -41,7 +44,9 @@ replies, so a crashed run costs nothing for them).
 | The `--input` / `--output` options                | `stage_cli.py`                                                       |
 | Tavily client, `.env` loading                     | `tavily_client_util.py`                                              |
 | The Stage 2b LLM call, prompt and examples        | `gemini_client_util.py`, `config/triage_prompt.md`, `config/llm_triage_examples.jsonl` |
-| The SQLite database (`config.DATABASE_PATH`) and its schema | `triage_store.py` (saved Stage 2b model replies and runs); the schema is the numbered `migrations/*.sql` files |
+| Opening the SQLite database (`config.DATABASE_PATH`), migrations, backups, `run` rows, `check_value`, `git_state` | `db.py`; the schema is the numbered `migrations/*.sql` files |
+| Saved Stage 2b model replies and runs | `triage_store.py` |
+| Text and URL normalization before anything is stored | `normalize_text.py` |
 | Comparing two Stage 2b runs                       | `compare_triage_runs.py` (usage in its docstring)                    |
 | `sanitize_for_csv`, sentinel markers, `is_sentinel` | `search_row_format_util.py`                                        |
 | URL host and registrable-domain parsing           | `url_parsing_utils.py`                                               |

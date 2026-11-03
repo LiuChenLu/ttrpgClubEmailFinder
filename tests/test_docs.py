@@ -28,6 +28,8 @@ def stage_columns_in_data_flow():
             stage = int(stage) if stage.isdigit() else stage
             columns[stage] = []
             continue
+        if line.startswith("## "):
+            stage = None
         bullet = re.match(r"- `([a-z_]+)`", line)
         if stage is not None and bullet:
             columns[stage].append(bullet.group(1))
@@ -57,13 +59,11 @@ def test_data_flow_lists_each_column_under_the_stage_that_adds_it():
     }
 
 
-def database_columns_in_stage2_doc():
+def database_columns_in_doc(*parts):
     """Map table name to the column named at the start of each top-level bullet
     under that table's level-4 heading. Nested bullets (value lists) are skipped.
     """
-    text = (ROOT / "docs" / "stages" / "stage2_filter_candidates.md").read_text(
-        encoding="utf-8"
-    )
+    text = (ROOT.joinpath(*parts)).read_text(encoding="utf-8")
     columns = {}
     table = None
     for line in text.splitlines():
@@ -80,11 +80,12 @@ def database_columns_in_stage2_doc():
     return columns
 
 
-def test_stage2_doc_describes_every_database_column():
-    import triage_store
+def database_columns():
+    """Map table name to its columns in a freshly migrated database."""
+    import db
 
-    conn = triage_store.connect(":memory:")
-    actual = {
+    conn = db.connect(":memory:")
+    return {
         table: [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
         # sqlite_sequence is SQLite's own bookkeeping for AUTOINCREMENT.
         for (table,) in conn.execute(
@@ -93,11 +94,29 @@ def test_stage2_doc_describes_every_database_column():
         ).fetchall()
     }
 
-    documented = database_columns_in_stage2_doc()
 
+def assert_documented(documented, actual):
     assert {t: sorted(c) for t, c in documented.items()} == {
         t: sorted(c) for t, c in actual.items()
     }
+
+
+def test_stage2_doc_describes_every_stage_2b_database_column():
+    actual = {t: c for t, c in database_columns().items() if t.startswith("llm_triage_")}
+
+    documented = database_columns_in_doc("docs", "stages", "stage2_filter_candidates.md")
+
+    assert_documented(documented, actual)
+
+
+def test_data_flow_describes_every_other_database_column():
+    actual = {
+        t: c for t, c in database_columns().items() if not t.startswith("llm_triage_")
+    }
+
+    documented = database_columns_in_doc("docs", "data_flow.md")
+
+    assert_documented(documented, actual)
 
 
 def test_data_flow_lists_no_column_twice():

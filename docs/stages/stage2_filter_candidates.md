@@ -183,7 +183,10 @@ schema. The CSV is still written.
 ### Database columns
 
 The schema is the `migrations/*.sql` files (`0001` created the tables, `0002`
-added `llm_triage_run` and gave `llm_triage_result` its `run_id`).
+added `llm_triage_run` and gave `llm_triage_result` its `run_id`, `0003` added a
+trigger that refuses deletes from `llm_triage_prompt` and `llm_triage_response`).
+Opening the database, migrations and the automatic backup before a migration are
+in `db.py`; `triage_store.connect` is the same function.
 `tests/test_docs.py` fails if a column is missing from, or extra in, the lists
 below. A blank value is stored as `NULL`.
 

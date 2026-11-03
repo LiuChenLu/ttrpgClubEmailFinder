@@ -30,7 +30,10 @@ runs with `python compare_triage_runs.py --list` (usage is in the script's
 docstring; details in
 [`docs/stages/stage2_filter_candidates.md`](docs/stages/stage2_filter_candidates.md)).
 
-Every stage after Stage 0 takes `--input` and `--output`. Stage 1 reads a small
+Stage 0 writes the `institutions` table of `data/database.sqlite`
+(`python build_institution_dataset.py`). Every stage after it still takes
+`--input` and `--output`; they move to the database in later phases of
+[`specs/backlog/sqlite_migration.md`](specs/backlog/sqlite_migration.md). Stage 1 reads a small
 positive-control set by default. A full run is
 `python fetch_candidates.py --input data/institutions.csv --yes`; it spends
 Tavily credits, so check

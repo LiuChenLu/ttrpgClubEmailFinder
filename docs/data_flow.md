@@ -10,10 +10,12 @@ Planned columns belong in [`specs/`](../specs/README.md), not here.
 Every stage after Stage 1 writes one row per input row. Stage 1 writes one row per
 search result.
 
-## Stage 0: `institutions.csv`
+## Stage 0: `institutions.csv` (legacy)
 
-One row per IPEDS institution that passes the filters in
-[stage 0](stages/stage0_build_institution_dataset.md).
+Stage 0 no longer writes this file: it fills the `institutions` table (see
+[Database tables](#database-tables)). The columns below are the old CSV, which
+Stage 1 still reads until it moves to the database; a copy left in `data/` is
+stale. `generated_aliases` has no counterpart in the table.
 
 - `unitid`: IPEDS unit ID
 - `college_name`: IPEDS institution name
@@ -108,3 +110,55 @@ columns, then:
   was found; `False` on unscanned rows
 - `email_found`: deduplicated emails from page text and snippet, `; `-separated
 - `discord_found`: Discord invites from page text, `; `-separated
+
+## Database tables
+
+The SQLite file at `config.DATABASE_PATH` (`data/database.sqlite`), opened with
+`db.connect`. The schema is the `migrations/*.sql` files. `tests/test_docs.py`
+fails if a column is missing from, or extra in, the lists below (the Stage 2b
+`llm_triage_*` tables are listed in [stage 2](stages/stage2_filter_candidates.md#database-columns)).
+A blank value is stored as `NULL`. The tables have no `CHECK` constraints, so
+the allowed values are tuples in [`schema.py`](../schema.py), checked in Python
+before a row is written (`db.check_value`).
+
+#### `run`
+
+One row per stage run, written when the run starts. A `NULL` `finished_at` means
+the run crashed or is still going.
+
+- `run_id`: primary key.
+- `stage`: one of `schema.STAGES`.
+- `parent_run_id`: foreign key to `run`: the pipeline run that started this one,
+  if any.
+- `args_json`: the run's settings, as JSON with sorted keys.
+- `git_commit`: `HEAD` when the run started. `NULL` outside a git checkout.
+- `git_dirty`: number of changed or untracked files, so the commit alone doesn't
+  pin the code that ran. `NULL` outside git.
+- `started_at`: UTC, set by SQLite.
+- `finished_at`: set when the run completes.
+- `note`: the text given to `--note`, or `NULL`.
+
+#### `institutions`
+
+Stage 0's output: one row per IPEDS institution, kept or not. A rerun updates
+rows in place and never deletes one, because other tables will point at it.
+Details: [stage 0](stages/stage0_build_institution_dataset.md).
+
+- `unitid`: primary key. IPEDS unit ID.
+- `run_id`: foreign key to `run`: the last Stage 0 run that wrote the row.
+- `institution_name`: IPEDS institution name (`INSTNM`), normalized.
+- `aliases`: JSON list of the official IPEDS aliases (`IALIAS`), in IPEDS order.
+- `official_website`: IPEDS `WEBADDR`, as given.
+- `city`: IPEDS city.
+- `miles_to_hartford`: distance from Hartford, `NULL` without coordinates.
+- `kept`: 1 if Stage 1 should search it, else 0.
+- `exclusion_reason`: `NULL` if kept, else one of
+  `schema.INSTITUTION_EXCLUSION_REASONS`.
+
+#### `run_scope`
+
+The institutions a run was limited to. A run with no rows here had no scope.
+Primary key: (`run_id`, `unitid`).
+
+- `run_id`: foreign key to `run`.
+- `unitid`: foreign key to `institutions`.
