@@ -46,9 +46,8 @@ Pagers, prompts, and truncated output look like failures.
 
 # Code
 
-Grep for task symbols before reading files (`grep -rl "x" src/`). Read short
-files directly.
-
+- Grep for task symbols before reading files (`grep -rl "x" src/`). Read short
+  files directly.
 - Edit existing files with `replace_in_file`, never `write_to_file`. Use
   `write_to_file` only for new files.
 - Keep new files under about 300 lines. If one would be longer, split it into
