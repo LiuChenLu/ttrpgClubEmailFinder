@@ -1,26 +1,21 @@
 import filter_candidates
 
 
-def test_main_runs_rule_based_filter_then_llm_triage_on_its_output(monkeypatch):
-    calls = []
+def test_main_runs_only_the_rule_filter_with_the_database_options(monkeypatch, tmp_path):
+    seen = []
     monkeypatch.setattr(
-        filter_candidates.rule_based_filtering,
-        "run_rule_based_filter",
-        lambda input_csv, output_csv: calls.append(
-            ("rules", input_csv, output_csv)
-        ),
+        filter_candidates.rule_based_filtering, "run_from_args",
+        lambda args: seen.append((args.database_path, args.note, args.unitids)),
     )
-    monkeypatch.setattr(
-        filter_candidates.llm_triage,
-        "run_llm_triage",
-        lambda input_csv, output_csv, cache_only, note: calls.append(
-            ("triage", input_csv, output_csv, cache_only, note)
-        ),
-    )
+    db_path = str(tmp_path / "x.sqlite")
 
-    filter_candidates.main("search.csv", "filtered.csv", "llm_filtered.csv")
+    filter_candidates.main(["--db", db_path, "--note", "hi", "--unitids", "1,2"])
 
-    assert calls == [
-        ("rules", "search.csv", "filtered.csv"),
-        ("triage", "filtered.csv", "llm_filtered.csv", False, None),
-    ]
+    assert seen == [(db_path, "hi", "1,2")]
+
+
+def test_it_no_longer_takes_csv_paths():
+    import pytest
+
+    with pytest.raises(SystemExit):
+        filter_candidates.main(["--input", "a.csv"])

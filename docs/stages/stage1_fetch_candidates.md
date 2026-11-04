@@ -1,16 +1,34 @@
 # Stage 1 — `fetch_candidates.py`
 
-**Output:** `data/search_results.csv`
+**Output:** the `search`, `search_results` and `search_result_snippet` tables of
+`data/database.sqlite` (columns in [data_flow.md](../data_flow.md)).
 
-Tavily search only, one row per search result per college, except for sentinel
-rows used to log error. It deduplicates the results returned for each college.
-When deduplicating, the snippets are appended together. This is because snippets
-are not guaranteed to be the same across multiple search queries, and we later
-look for keywords in any of the snippets.
+Tavily search only. `run_stage` runs every query template for each in-scope
+institution (the `--unitids` scope, else every institution with `kept = 1`).
+Each call is committed on its own: one `search` row, then a `search_results`
+row per hit with a URL. A URL is stored once per institution; the first search to
+see it supplies its title, score and page text, and every search that returns it
+adds its own snippet row (snippets differ between queries and Stage 2a looks for
+keywords in any of them). Titles, snippets and page text go through
+`normalize_text`, URLs through `normalize_url`, and Tavily's reply is kept
+untouched in `search.raw_response`.
 
 Raw content comes from the search call (`include_raw_content`).
 [Stage 3](stage3_render_candidates.md) repairs blank or suspiciously short
 content after [Stage 2](stage2_filter_candidates.md) filters candidates.
+
+## Resume and cache
+
+A search is skipped when a `search` row with the same `(unitid, search_query)`
+and status `ok` or `no_results` exists. The settings (depth, result count,
+excluded domains) are not part of the key, so changing one does not re-spend
+credits on institutions already searched. An `error` row is kept but never a
+hit, so a rerun retries it. `--refresh` ignores hits. A crash loses at most the
+call in flight.
+
+`status` is `error` if the call raised (`error` holds `str(exception)`),
+`no_results` if it returned no hit with a URL, else `ok`. There are no sentinel
+rows.
 
 ## Pitfalls to know before touching search/fetch logic
 
@@ -32,45 +50,6 @@ content after [Stage 2](stage2_filter_candidates.md) filters candidates.
    Anthology Engage (UConn and Skidmore return nothing; MIT's directory renders
    fine). Stage 3 handles these for candidates kept by Stage 2.
 
-## Sentinel rows
-
-Besides one row per search result, `main()` writes sentinel rows when Tavily
-errors.
-
-Here are two types of errors:
-
-| Type        | Written when                                                 | `search_query`                            | `result_title`   | `result_url` |
-| ----------- | ------------------------------------------------------------ | ----------------------------------------- | ---------------- | ------------ |
-| Query error | A `tavily().search()` call raised. One row per failed query. | The failed query                          | `str(exception)` | `ERROR`      |
-| No results  | The college has no hits and no errors. One row per college.  | `NO_RESULTS: ` + queries joined by `"; "` | blank            | blank        |
-
-Here are example rows that they would write:
-
-```csv
-100001,Smalltown Bible College,,,Smalltown,www.smalltownbible.edu,NO_RESULTS: Smalltown Bible College tabletop RPG club; Smalltown Bible College D&D club,,,,,,,
-129020,University of Connecticut,,UConn,Storrs,www.uconn.edu,UConn Dungeons and Dragons club,429 Too Many Requests: usage limit exceeded,ERROR,,,,,
-```
-
-### Behavior
-
-- Within a college, error rows are written before real rows.
-- `NO_RESULTS` is suppressed if any query raised, even if the other queries
-  returned nothing.
-- `from_tavily` drops hits without a `url`, so a college whose hits all lack one
-  gets `NO_RESULTS`.
-- `extract()` and Playwright failures are never sentinels; Stage 3 records them
-  in `extract_status` and `render_status` on kept rows.
-- Detection: a blank or `ERROR` `result_url`, or a `search_query` starting with
-  `NO_RESULTS:`. The markers (`ERROR_URL`, `NO_RESULTS_PREFIX`) and the one
-  detector `is_sentinel(row)` live in `search_row_format_util.py`. Stages 1, 2
-  and 3 all use it; don't write another.
-
-### Known gaps
-
-- Error text is stored in `result_title` and bypasses `sanitize_for_csv`.
-- The `NO_RESULTS` query list is packed into one string and is hard to parse
-  back out.
-
 ## Tavily notes
 
 - `search()` runs per query template per college
@@ -87,21 +66,22 @@ Here are example rows that they would write:
 ## Running it and the credit guard
 
 ```bash
-python fetch_candidates.py --limit 5            # sample, default input
-python fetch_candidates.py --input data/institutions.csv --yes   # full run
+python fetch_candidates.py --unitids 129020          # one institution
+python fetch_candidates.py --unitids-file ids.csv    # a sample
+python fetch_candidates.py --yes                     # every kept institution
 ```
 
-`--input`, `--output`, `--limit N` (first N colleges) and `--yes` are the options.
-Before opening the output, `main()` estimates credits as colleges x templates x
-credits per search (2 at `advanced`). Above `MAX_UNCONFIRMED_SEARCH_CREDITS` in
-`config.py` it exits without searching or touching the output, unless `--yes` is
-given. A full run is a few thousand searches, so only the user starts one.
+Options: `--db`, `--note`, `--unitids`, `--unitids-file`, `--yes`, `--refresh`.
+It refuses, naming `build_institution_dataset.py`, if `institutions` has no kept
+rows. Before searching it estimates credits as the number of *uncached*
+searches times credits per search (2 at `advanced`). Above
+`MAX_UNCONFIRMED_SEARCH_CREDITS` in `config.py` it exits before recording a run
+or calling Tavily, unless `--yes` is given. A full run is a few thousand
+searches, so only the user starts one.
 
 ## Open gaps
 
-- No checkpoint/resume for mid-run failures.
 - Consider a cheap `"basic"` first pass instead of always using `"advanced"`.
 - `SLEEP_BETWEEN_COLLEGES_S` may need to grow at full volume; check Tavily's
   rate limits.
-- `result_raw_content` is written in full, which makes the CSV huge on a full
-  run. Sharding it by college is an option.
+- No retry inside a run: a failed search is retried only by a later run.

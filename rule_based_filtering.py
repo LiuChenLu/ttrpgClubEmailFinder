@@ -1,52 +1,45 @@
-"""Stage 2's rule-based filter: keyword signals plus a keep/discard decision.
+"""Stage 2a's rule-based filter: keyword signals plus a keep/discard decision.
 
-A row is kept if its result title + snippet hit at least one club OR ttrpg
+A result is kept if its title + snippet hit at least one club OR ttrpg
 keyword. That is the only keyword gate: the page text (result_raw_content) is
-never read. NO_RESULTS/ERROR rows, PDF results, and low-relevance URL types are
-always discarded.
+never read. PDF results and low-relevance URL types are always discarded.
 
 Matching is a case-insensitive substring test, not a regex: each line of a
 keyword file is a literal string, so regex syntax in one matches literally.
 
 The functions read only result_url, result_title and result_snippet from a row.
 Importing this module reads no files and needs no network access or API key.
-run_rule_based_filter() loads the keyword lists, reads the previous stage's
-CSV, applies the rules, and writes the filtered CSV.
+run_stage() reads the Stage 1 tables and replaces the in-scope rows of
+`search_result_rule_decision`.
 """
 
 from __future__ import annotations
 
-import csv
+import argparse
+import json
+import sqlite3
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+import db
+import stage_cli
 from config import (
     CLUB_KEYWORDS_PATH,
-    DEFAULT_FILTERED_CSV,
-    SEARCH_RESULTS_CSV,
     TTRPG_KEYWORDS_PATH,
     load_word_list,
 )
 from schema import (
-    DISCARD_REASONS,
-    FILTERED_FIELDNAMES,
-    KEEP,
-    KEYWORD_FIELDNAMES,
     REASON_EVENT,
     REASON_NEWS,
     REASON_FORUM,
     REASON_WIKI,
     REASON_NO_KEYWORDS,
     REASON_PDF,
-    REASON_SENTINEL_ROW,
     REASON_STOREFRONTS,
-    SEARCH_FIELDNAMES,
-    discard_decision,
-    require_columns,
+    RULE_EXCLUSION_REASONS,
 )
-from search_row_format_util import is_sentinel
-from stage_cli import build_parser
 
 # Ordered (reason, URL substrings) pairs. The first reason with a hit wins.
 URL_TERMS = (
@@ -90,17 +83,10 @@ def url_filtering_reason(url: str) -> str | None:
     return None
 
 
-def keyword_columns(row: dict, ttrpg_kw: list[str], club_kw: list[str]) -> dict:
-    # Sentinel rows aren't pages, so the exception message in an ERROR row's
-    # result_title must not be scanned as if it were a title.
-    if is_sentinel(row):
-        return dict.fromkeys(KEYWORD_FIELDNAMES, "")
-
-    snippet = f"{row['result_title']} {row['result_snippet']}"
-    return {
-        "club_keywords_found_in_snippet": "; ".join(find_keywords(snippet, club_kw)),
-        "ttrpg_keywords_found_in_snippet": "; ".join(find_keywords(snippet, ttrpg_kw)),
-    }
+def keyword_hits(row: dict, ttrpg_kw: list[str], club_kw: list[str]) -> tuple[list[str], list[str]]:
+    """(club keywords, ttrpg keywords) found in the result's title and snippet."""
+    snippet = f"{row['result_title'] or ''} {row['result_snippet'] or ''}"
+    return find_keywords(snippet, club_kw), find_keywords(snippet, ttrpg_kw)
 
 
 # TODO: special-case club hosting vendors, each identifiable from the page
@@ -117,60 +103,118 @@ def keyword_columns(row: dict, ttrpg_kw: list[str], club_kw: list[str]) -> dict:
 # need to detect them.
 
 
-def discard_reason(row: dict, keywords: dict) -> str | None:
-    """The first matching reason from schema.DISCARD_REASONS, else None."""
-    if is_sentinel(row):
-        return REASON_SENTINEL_ROW
+def discard_reason(row: dict, club_found: list[str], ttrpg_found: list[str]) -> str | None:
+    """The first matching reason from schema.RULE_EXCLUSION_REASONS, else None."""
     url_reason = url_filtering_reason(row["result_url"])
     if url_reason:
         return url_reason
-    snippet_gate = (
-        keywords["club_keywords_found_in_snippet"]
-        or keywords["ttrpg_keywords_found_in_snippet"]
-    )
-    return None if snippet_gate else REASON_NO_KEYWORDS
+    return None if (club_found or ttrpg_found) else REASON_NO_KEYWORDS
 
 
 def apply_rules(row: dict, keyword_lists: KeywordLists) -> dict:
-    """The Stage 2 columns this component owns: the keyword hits and decision."""
-    keywords = keyword_columns(row, keyword_lists.ttrpg, keyword_lists.club)
-    reason = discard_reason(row, keywords)
-    decision = discard_decision(reason) if reason else KEEP
-    return {**keywords, "decision": decision}
+    """The decision columns this stage owns, as stored in the database."""
+    club, ttrpg = keyword_hits(row, keyword_lists.ttrpg, keyword_lists.club)
+    reason = discard_reason(row, club, ttrpg)
+    return {
+        "kept": int(reason is None),
+        "exclusion_reason": reason,
+        "club_keywords_found": club,
+        "ttrpg_keywords_found": ttrpg,
+    }
 
 
-def run_rule_based_filter(
-    input_csv: str = SEARCH_RESULTS_CSV,
-    output_csv: str = DEFAULT_FILTERED_CSV,
-) -> None:
-    """Read Stage 1 results, apply rules, and write the Stage 2 audit CSV."""
-    keyword_lists = load_keyword_lists()
-    decision_counts = Counter()
+_SCOPE_CHUNK = 500  # stay well under SQLite's bound-variable limit
 
-    with open(input_csv, newline="", encoding="utf-8") as f_in:
-        reader = csv.DictReader(f_in)
-        require_columns(input_csv, reader.fieldnames, SEARCH_FIELDNAMES)
 
-        with open(output_csv, "w", newline="", encoding="utf-8") as f_out:
-            writer = csv.DictWriter(
-                f_out, fieldnames=FILTERED_FIELDNAMES, extrasaction="ignore"
+def _in_scope_rows(conn: sqlite3.Connection, unitids: Sequence[int] | None) -> list[sqlite3.Row]:
+    query = (
+        "SELECT sr.search_result_id, sr.result_url, sr.result_title,"
+        " s.result_snippet FROM search_results sr"
+        " LEFT JOIN search_result_snippets s"
+        " ON s.search_result_id = sr.search_result_id"
+    )
+    if unitids is None:
+        return conn.execute(query + " ORDER BY sr.search_result_id").fetchall()
+    rows: list[sqlite3.Row] = []
+    for i in range(0, len(unitids), _SCOPE_CHUNK):
+        chunk = list(unitids[i:i + _SCOPE_CHUNK])
+        marks = ",".join("?" * len(chunk))
+        rows += conn.execute(
+            f"{query} WHERE sr.unitid IN ({marks}) ORDER BY sr.search_result_id", chunk
+        ).fetchall()
+    return rows
+
+
+def run_stage(
+    conn: sqlite3.Connection,
+    *,
+    run_id: int,
+    unitids: Sequence[int] | None,
+    keyword_lists: KeywordLists,
+) -> Counter:
+    """Decide every in-scope search result and replace its rule decision, all in
+    one transaction. Returns how many results were kept or dropped per reason
+    (`"kept"` for kept ones).
+    """
+    counts: Counter = Counter()
+    decisions = []
+    for row in _in_scope_rows(conn, unitids):
+        result = apply_rules(dict(row), keyword_lists)
+        if result["exclusion_reason"] is not None:
+            db.check_value(
+                "exclusion_reason", result["exclusion_reason"], RULE_EXCLUSION_REASONS
             )
-            writer.writeheader()
+        counts[result["exclusion_reason"] or "kept"] += 1
+        decisions.append((
+            row["search_result_id"], run_id, result["kept"],
+            result["exclusion_reason"],
+            json.dumps(result["club_keywords_found"], ensure_ascii=False),
+            json.dumps(result["ttrpg_keywords_found"], ensure_ascii=False),
+        ))
+    with conn:
+        # The primary key is the result, so this replaces earlier decisions.
+        conn.executemany(
+            "INSERT OR REPLACE INTO search_result_rule_decision (search_result_id,"
+            " run_id, kept, exclusion_reason, club_keywords_found,"
+            " ttrpg_keywords_found) VALUES (?, ?, ?, ?, ?, ?)",
+            decisions,
+        )
+    return counts
 
-            for row in reader:
-                result = apply_rules(row, keyword_lists)
-                writer.writerow({**row, **result})
-                decision_counts[result["decision"]] += 1
 
-    print("Filtered rows by reason:")
-    for reason in DISCARD_REASONS:
-        print(f"  {reason}: {decision_counts[discard_decision(reason)]}")
+def add_run_arguments(parser: argparse.ArgumentParser) -> None:
+    stage_cli.add_database_arguments(parser)
+    stage_cli.add_scope_arguments(parser)
+
+
+def run_from_args(args: argparse.Namespace) -> Counter:
+    """Open the database, run Stage 2a as its own `run` row, return the counts."""
+    conn = db.connect(args.database_path)
+    try:
+        try:
+            unitids = stage_cli.resolve_scope(args, conn)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+        run_id = db.start_run(conn, "2a", {}, unitids=unitids, note=args.note)
+        counts = run_stage(
+            conn, run_id=run_id, unitids=unitids, keyword_lists=load_keyword_lists()
+        )
+        db.finish_run(conn, run_id)
+    finally:
+        conn.close()
+    print(f"Stage 2a run {run_id}: kept {counts['kept']}. Discarded by reason:")
+    for reason in RULE_EXCLUSION_REASONS:
+        print(f"  {reason}: {counts[reason]}")
+    return counts
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Stage 2a: rule-based filtering of search results."
+    )
+    add_run_arguments(parser)
+    run_from_args(parser.parse_args(argv))
 
 
 if __name__ == "__main__":
-    args = build_parser(
-        "Stage 2: rule-based filtering of search results.",
-        SEARCH_RESULTS_CSV,
-        DEFAULT_FILTERED_CSV,
-    ).parse_args()
-    run_rule_based_filter(args.input_csv, args.output_csv)
+    main()

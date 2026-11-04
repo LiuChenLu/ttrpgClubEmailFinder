@@ -41,7 +41,7 @@ When sources disagree, trust them in this order:
 ```bash
 source .venv/bin/activate
 python -m pytest -q          # offline; must pass before you finish
-python fetch_candidates.py --limit 3     # a sample Stage 1 run
+python fetch_candidates.py --unitids <id>   # a sample Stage 1 run
 ```
 
 Stage 2b calls Gemini, which spends quota. `tests/test_llm_triage_gemini_live_network.py`

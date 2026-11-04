@@ -18,8 +18,8 @@ under `data/` (gitignored). The stage table is in
 
 ```bash
 python build_institution_dataset.py
-python fetch_candidates.py --limit 5     # Stage 1, a cheap sample
-python filter_candidates.py
+python fetch_candidates.py --unitids 129020   # Stage 1, a cheap sample
+python filter_candidates.py --unitids 129020  # Stage 2a
 python render_candidates.py
 python extract_contact_info.py
 ```
@@ -30,12 +30,13 @@ runs with `python compare_triage_runs.py --list` (usage is in the script's
 docstring; details in
 [`docs/stages/stage2_filter_candidates.md`](docs/stages/stage2_filter_candidates.md)).
 
-Stage 0 writes the `institutions` table of `data/database.sqlite`
-(`python build_institution_dataset.py`). Every stage after it still takes
-`--input` and `--output`; they move to the database in later phases of
-[`specs/backlog/sqlite_migration.md`](specs/backlog/sqlite_migration.md). Stage 1 reads a small
-positive-control set by default. A full run is
-`python fetch_candidates.py --input data/institutions.csv --yes`; it spends
+Stages 0, 1 and 2a read and write `data/database.sqlite`
+(`--db` to use another file). Stages 2b, 3 and 4 still take `--input` and
+`--output`; they move to the database in later phases of
+[`specs/backlog/sqlite_migration.md`](specs/backlog/sqlite_migration.md), and
+until then nothing produces the CSVs they read. Stage 1 searches every kept
+institution unless `--unitids` or `--unitids-file` limits it, and skips searches
+already saved. A full run is `python fetch_candidates.py --yes`; it spends
 Tavily credits, so check
 [`docs/stages/stage1_fetch_candidates.md`](docs/stages/stage1_fetch_candidates.md)
 first.

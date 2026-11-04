@@ -1,10 +1,10 @@
-import csv
+import json
 
 import pytest
 
+import db
 import rule_based_filtering as filtering
 import schema
-from search_row_format_util import is_sentinel
 
 
 @pytest.fixture
@@ -14,19 +14,9 @@ def keyword_lists():
 
 def make_row(**overrides):
     row = {
-        "unitid": "1",
-        "college_name": "Example College",
-        "aliases": "",
-        "generated_aliases": "",
-        "city": "Town",
-        "website": "https://example.edu",
-        "search_query": "Example College gaming club",
         "result_title": "",
         "result_url": "https://example.edu/clubs",
         "result_snippet": "",
-        "raw_content_status": "succeeded",
-        "raw_content_length": "0",
-        "result_raw_content": "",
     }
     row.update(overrides)
     return row
@@ -47,15 +37,6 @@ def test_find_keywords_uses_case_insensitive_literal_substrings(
     assert filtering.find_keywords(text, keywords) == expected
 
 
-@pytest.mark.parametrize("url", ["", "ERROR"])
-def test_is_sentinel_detects_missing_result_url(url):
-    assert is_sentinel({"result_url": url})
-
-
-def test_is_sentinel_does_not_mark_regular_result_as_sentinel():
-    assert not is_sentinel({"result_url": "https://example.edu/club"})
-
-
 @pytest.mark.parametrize(
     ("url", "expected_reason"),
     [
@@ -71,162 +52,158 @@ def test_url_filtering_reason(url, expected_reason):
     assert filtering.url_filtering_reason(url) == expected_reason
 
 
-def test_keyword_columns_match_title_and_snippet_not_page_text(keyword_lists):
+def test_keyword_hits_match_title_and_snippet_not_page_text(keyword_lists):
     row = make_row(
         result_title="Gaming Club",
         result_snippet="A tabletop group",
         result_raw_content="unrelated",
     )
 
-    assert filtering.keyword_columns(
-        row, keyword_lists.ttrpg, keyword_lists.club
-    ) == {
-        "club_keywords_found_in_snippet": "gaming club",
-        "ttrpg_keywords_found_in_snippet": "tabletop",
-    }
+    assert filtering.keyword_hits(row, keyword_lists.ttrpg, keyword_lists.club) == (
+        ["gaming club"], ["tabletop"],
+    )
 
 
-def test_keyword_columns_skip_sentinel_error_message(keyword_lists):
-    row = make_row(result_url="ERROR", result_title="Tabletop gaming club failed")
+def test_keyword_hits_accept_a_result_with_no_snippet(keyword_lists):
+    row = make_row(result_title="Tabletop", result_snippet=None)
 
-    assert filtering.keyword_columns(
-        row, keyword_lists.ttrpg, keyword_lists.club
-    ) == {
-        "club_keywords_found_in_snippet": "",
-        "ttrpg_keywords_found_in_snippet": "",
-    }
+    assert filtering.keyword_hits(row, ["tabletop"], []) == ([], ["tabletop"])
 
 
 @pytest.mark.parametrize(
-    ("row", "keywords", "expected_reason"),
+    ("row", "club", "ttrpg", "expected_reason"),
     [
-        (make_row(result_url=""), {}, schema.REASON_SENTINEL_ROW),
-        (make_row(result_url="https://example.edu/file.pdf"), {}, "pdf"),
-        (
-            make_row(result_url="https://example.edu/news"),
-            {},
-            "news",
-        ),
-        (
-            make_row(),
-            {
-                "club_keywords_found_in_snippet": "",
-                "ttrpg_keywords_found_in_snippet": "",
-            },
-            schema.REASON_NO_KEYWORDS,
-        ),
-        (
-            make_row(),
-            {
-                "club_keywords_found_in_snippet": "gaming club",
-                "ttrpg_keywords_found_in_snippet": "",
-            },
-            None,
-        ),
+        (make_row(result_url="https://example.edu/file.pdf"), [], [], "pdf"),
+        (make_row(result_url="https://example.edu/news"), ["x"], ["y"], "news"),
+        (make_row(), [], [], schema.REASON_NO_KEYWORDS),
+        (make_row(), ["gaming club"], [], None),
+        (make_row(), [], ["tabletop"], None),
     ],
 )
-def test_discard_reason(row, keywords, expected_reason):
-    assert filtering.discard_reason(row, keywords) == expected_reason
+def test_discard_reason(row, club, ttrpg, expected_reason):
+    assert filtering.discard_reason(row, club, ttrpg) == expected_reason
 
 
-def test_apply_rules_returns_decision_and_keyword_evidence(keyword_lists):
+def test_apply_rules_returns_a_keep_with_keyword_evidence(keyword_lists):
     result = filtering.apply_rules(
         make_row(result_title="Tabletop gaming club"), keyword_lists
     )
 
     assert result == {
-        "decision": "keep",
-        "club_keywords_found_in_snippet": "gaming club",
-        "ttrpg_keywords_found_in_snippet": "tabletop",
+        "kept": 1,
+        "exclusion_reason": None,
+        "club_keywords_found": ["gaming club"],
+        "ttrpg_keywords_found": ["tabletop"],
     }
 
 
-def test_apply_rules_writes_the_full_discard_decision(keyword_lists):
-    result = filtering.apply_rules(
-        make_row(result_title="Dining hall"), keyword_lists
+def test_apply_rules_gives_a_bare_discard_reason(keyword_lists):
+    result = filtering.apply_rules(make_row(result_title="Dining hall"), keyword_lists)
+
+    assert result["kept"] == 0
+    assert result["exclusion_reason"] == "snippets_has_no_club_or_ttrpg_keywords"
+
+
+def test_every_reason_the_rules_can_give_is_allowed():
+    assert schema.REASON_SENTINEL_ROW not in schema.RULE_EXCLUSION_REASONS
+    for reason in (reason for reason, _ in filtering.URL_TERMS):
+        assert reason in schema.RULE_EXCLUSION_REASONS
+
+
+# --- run_stage ------------------------------------------------------------------
+
+
+@pytest.fixture
+def conn():
+    connection = db.connect(":memory:")
+    for unitid in (1, 2):
+        connection.execute(
+            "INSERT INTO institutions (unitid, institution_name, kept) VALUES (?, ?, 1)",
+            (unitid, f"College {unitid}"),
+        )
+    connection.execute(
+        "INSERT INTO search (search_id, unitid, search_query, status) VALUES (1, 1, 'q', 'ok')"
+    )
+    results = [
+        (1, 1, "https://example.edu/a", "Tabletop gaming club"),
+        (2, 1, "https://example.edu/files/guide.pdf", "Tabletop club"),
+        (3, 1, "https://example.edu/news/club", "Tabletop club"),
+        (4, 2, "https://example.edu/dining", "Dining hall"),
+        (5, 2, "https://example.edu/b", "Dining hall"),
+    ]
+    for result_id, unitid, url, title in results:
+        connection.execute(
+            "INSERT INTO search_results (search_result_id, unitid, first_search_id,"
+            " result_url, result_title) VALUES (?, ?, 1, ?, ?)",
+            (result_id, unitid, url, title),
+        )
+    # Result 5 passes only through its snippet; result 1 has two snippets.
+    connection.executemany(
+        "INSERT INTO search_result_snippet VALUES (?, 1, ?)",
+        [(1, "Join the group"), (5, "A tabletop night")],
+    )
+    yield connection
+    connection.close()
+
+
+def decisions(conn):
+    return {
+        r["search_result_id"]: (r["kept"], r["exclusion_reason"])
+        for r in conn.execute("SELECT * FROM search_result_rule_decision")
+    }
+
+
+def run(conn, keyword_lists, unitids=None):
+    run_id = db.start_run(conn, "2a", {}, unitids=unitids)
+    return run_id, filtering.run_stage(
+        conn, run_id=run_id, unitids=unitids, keyword_lists=keyword_lists
     )
 
-    assert result == {
-        "decision": "discard_snippets_has_no_club_or_ttrpg_keywords",
-        "club_keywords_found_in_snippet": "",
-        "ttrpg_keywords_found_in_snippet": "",
+
+def test_run_stage_applies_the_same_rules_to_table_rows(conn, keyword_lists):
+    _, counts = run(conn, keyword_lists)
+
+    assert decisions(conn) == {
+        1: (1, None),
+        2: (0, "pdf"),
+        3: (0, "news"),
+        4: (0, "snippets_has_no_club_or_ttrpg_keywords"),
+        5: (1, None),
     }
+    assert counts == {"kept": 2, "pdf": 1, "news": 1,
+                      "snippets_has_no_club_or_ttrpg_keywords": 1}
+    row = conn.execute(
+        "SELECT club_keywords_found, ttrpg_keywords_found FROM"
+        " search_result_rule_decision WHERE search_result_id = 1").fetchone()
+    assert (json.loads(row[0]), json.loads(row[1])) == (["gaming club"], ["tabletop"])
 
 
-def write_search_csv(path, rows):
-    with path.open("w", newline="", encoding="utf-8") as f_out:
-        writer = csv.DictWriter(f_out, fieldnames=filtering.SEARCH_FIELDNAMES)
-        writer.writeheader()
-        writer.writerows(rows)
+def test_rule_kept_view_lists_the_kept_results_with_their_snippets(conn, keyword_lists):
+    run(conn, keyword_lists)
+
+    rows = conn.execute(
+        "SELECT search_result_id, result_snippet FROM rule_kept ORDER BY 1").fetchall()
+    assert [tuple(r) for r in rows] == [(1, "Join the group"), (5, "A tabletop night")]
 
 
-def test_run_rule_based_filter_writes_rows_decisions_and_reason_counts(
-    tmp_path, monkeypatch, capsys, keyword_lists
-):
-    input_csv = tmp_path / "search_results.csv"
-    output_csv = tmp_path / "filtered_candidates.csv"
-    rows = [
-        make_row(
-            unitid="1",
-            result_title="Tabletop gaming club",
-            result_snippet="Join the group",
-        ),
-        make_row(
-            unitid="2",
-            result_url="https://example.edu/files/guide.pdf",
-            result_title="Tabletop club",
-        ),
-        make_row(
-            unitid="3",
-            result_url="https://example.edu/news/club",
-            result_title="Tabletop club",
-        ),
-        make_row(
-            unitid="4",
-            result_title="Dining hall",
-        ),
-        make_row(unitid="5", result_url="", result_title="Tabletop club"),
-    ]
-    write_search_csv(input_csv, rows)
-    monkeypatch.setattr(filtering, "load_keyword_lists", lambda: keyword_lists)
+def test_a_rerun_replaces_only_the_in_scope_decisions(conn, keyword_lists):
+    run(conn, keyword_lists)
+    first_run = conn.execute("SELECT max(run_id) FROM run").fetchone()[0]
+    # A tighter keyword list now drops result 1, which is in scope; result 5 is not.
+    stricter = filtering.KeywordLists(ttrpg=["nothing"], club=["nothing"])
 
-    filtering.run_rule_based_filter(str(input_csv), str(output_csv))
+    second_run, _ = run(conn, stricter, unitids=[1])
 
-    with output_csv.open(newline="", encoding="utf-8") as f_in:
-        reader = csv.DictReader(f_in)
-        result_rows = list(reader)
-        assert reader.fieldnames == filtering.FILTERED_FIELDNAMES
-
-    assert [row["decision"] for row in result_rows] == [
-        "keep",
-        "discard_pdf",
-        "discard_news",
-        "discard_snippets_has_no_club_or_ttrpg_keywords",
-        "discard_sentinel_row",
-    ]
-    assert [row["unitid"] for row in result_rows] == ["1", "2", "3", "4", "5"]
-    assert result_rows[0]["club_keywords_found_in_snippet"] == "gaming club"
-    assert result_rows[0]["ttrpg_keywords_found_in_snippet"] == "tabletop"
-    assert result_rows[0]["result_raw_content"] == rows[0]["result_raw_content"]
-
-    output = capsys.readouterr().out
-    assert "pdf: 1" in output
-    assert "news: 1" in output
-    assert "snippets_has_no_club_or_ttrpg_keywords: 1" in output
-    assert "sentinel_row: 1" in output
-    assert "event: 0" in output
+    assert decisions(conn)[1] == (0, "snippets_has_no_club_or_ttrpg_keywords")
+    assert decisions(conn)[5] == (1, None)
+    owners = {r[0]: r[1] for r in conn.execute(
+        "SELECT search_result_id, run_id FROM search_result_rule_decision")}
+    assert owners[1] == second_run and owners[5] == first_run
+    assert conn.execute("SELECT count(*) FROM search_result_rule_decision").fetchone()[0] == 5
 
 
-def test_run_rule_based_filter_rejects_missing_columns_without_truncating_output(
-    tmp_path, monkeypatch, keyword_lists
-):
-    input_csv = tmp_path / "incomplete.csv"
-    output_csv = tmp_path / "existing.csv"
-    input_csv.write_text("unitid,college_name\n1,Example College\n", encoding="utf-8")
-    output_csv.write_text("previous output\n", encoding="utf-8")
-    monkeypatch.setattr(filtering, "load_keyword_lists", lambda: keyword_lists)
+def test_a_rerun_with_no_change_leaves_one_row_per_result(conn, keyword_lists):
+    run(conn, keyword_lists)
+    run(conn, keyword_lists)
 
-    with pytest.raises(ValueError, match="is missing columns"):
-        filtering.run_rule_based_filter(str(input_csv), str(output_csv))
-
-    assert output_csv.read_text(encoding="utf-8") == "previous output\n"
+    assert len(decisions(conn)) == 5

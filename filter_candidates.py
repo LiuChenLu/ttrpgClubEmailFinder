@@ -1,39 +1,24 @@
-"""Stage 2 entry point: rule-based filtering (2a), then LLM triage (2b)."""
+"""Stage 2 entry point. Runs the rule-based filter (2a) on the database.
+
+LLM triage (2b) still runs from its own CSV script until it moves to the
+database; it rejoins this entry point then.
+"""
 
 from __future__ import annotations
 
-from config import DEFAULT_FILTERED_CSV, DEFAULT_LLM_FILTERED_CSV, SEARCH_RESULTS_CSV
-import llm_triage
+import argparse
+from collections.abc import Sequence
+
 import rule_based_filtering
-from stage_cli import build_parser
 
 
-def main(
-    input_csv: str = SEARCH_RESULTS_CSV,
-    output_csv: str = DEFAULT_FILTERED_CSV,
-    llm_output_csv: str = DEFAULT_LLM_FILTERED_CSV,
-    cache_only: bool = False,
-    note: str | None = None,
-) -> None:
-    rule_based_filtering.run_rule_based_filter(input_csv, output_csv)
-    llm_triage.run_llm_triage(
-        output_csv, llm_output_csv, cache_only=cache_only, note=note
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Stage 2: rule-based filtering of search results (2a only)."
     )
+    rule_based_filtering.add_run_arguments(parser)
+    rule_based_filtering.run_from_args(parser.parse_args(argv))
 
 
 if __name__ == "__main__":
-    parser = build_parser(
-        "Stage 2: rule-based filtering, then LLM triage of search results.",
-        SEARCH_RESULTS_CSV,
-        DEFAULT_FILTERED_CSV,
-    )
-    parser.add_argument(
-        "--llm-output", dest="llm_output_csv", default=DEFAULT_LLM_FILTERED_CSV,
-        help=f"Stage 2b output CSV (default: {DEFAULT_LLM_FILTERED_CSV})",
-    )
-    llm_triage.add_run_arguments(parser)
-    args = parser.parse_args()
-    main(
-        args.input_csv, args.output_csv, args.llm_output_csv,
-        args.cache_only, args.note,
-    )
+    main()

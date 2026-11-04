@@ -27,9 +27,11 @@ stale. `generated_aliases` has no counterpart in the table.
 
 ## Stage 1: `search_results.csv`
 
-One row per de-duplicated search result per college, plus sentinel rows that log
-an error (format in [stage 1](stages/stage1_fetch_candidates.md)). Starts with
-the Stage 0 columns except `distance`.
+**Legacy CSV contract.** Stage 1 no longer writes this file: it fills the
+`search*` tables below. The column list stays in `schema.py` only because
+Stages 3 and 4 still read CSVs shaped like it until they move; the sentinel
+rows it mentions no longer exist. One row per de-duplicated search result per
+college. Starts with the Stage 0 columns except `distance`.
 
 - `search_query`: query of the best-scoring result across queries
 - `result_title`: holds the exception text on error sentinel rows
@@ -42,7 +44,8 @@ the Stage 0 columns except `distance`.
 
 ## Stage 2: `filtered_candidates.csv`
 
-Rule-based only. Every input row is written, so the file is an audit trail.
+**Legacy CSV contract.** Stage 2a now writes `search_result_rule_decision`
+(below); Stage 2b and Stage 3 still read a CSV shaped like this. Rule-based only. Every input row is written, so the file is an audit trail.
 Rules and decision values: [stage 2](stages/stage2_filter_candidates.md). The
 columns are `decision`, then the Stage 1 columns **without `result_score`**
 (dropped on purpose, so no later stage sees it), then the two audit columns.
@@ -166,8 +169,8 @@ Primary key: (`run_id`, `unitid`).
 #### `search`
 
 Stage 1's fact table: one row per Tavily `search()` call, errors included. It
-cost credits, so a `BEFORE DELETE` trigger refuses deletes. The table exists
-(migration 0004) but no stage writes it yet.
+cost credits, so a `BEFORE DELETE` trigger refuses deletes. Written by
+Stage 1 ([stage 1](stages/stage1_fetch_candidates.md)).
 
 - `search_id`: primary key.
 - `run_id`: foreign key to `run`: the Stage 1 run that made the call.
@@ -214,7 +217,8 @@ result's snippets joined, in no guaranteed order) and `rule_kept` (results Stage
 
 #### `search_result_rule_decision`
 
-Stage 2a's output: one row per search result (no stage writes it yet). Rules: [stage 2](stages/stage2_filter_candidates.md).
+Stage 2a's output: one row per search result. A rerun replaces the rows in its
+scope. Rules: [stage 2](stages/stage2_filter_candidates.md).
 
 - `search_result_id`: primary key. Foreign key to `search_results`.
 - `run_id`: foreign key to `run`: the Stage 2a run that wrote the row.

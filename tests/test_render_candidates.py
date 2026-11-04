@@ -3,8 +3,7 @@ import csv
 import pytest
 
 import render_candidates
-import rule_based_filtering
-from rule_based_filtering import FILTERED_FIELDNAMES
+from schema import FILTERED_FIELDNAMES
 from render_candidates import ContentSource, ExtractStatus, output_fieldnames, render_row
 
 

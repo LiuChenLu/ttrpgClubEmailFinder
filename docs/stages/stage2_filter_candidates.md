@@ -1,40 +1,38 @@
 # Stage 2 — `filter_candidates.py` (rule-based filtering, then LLM triage)
 
-**Input:** `data/search_results.csv` (Stage 1)
-
-**Output:** `data/filtered_candidates.csv` (2a), then
-`data/llm_filtered_candidates.csv` (2b). Stage 3 still reads the 2a file. 2b also
+**Input (2a):** the Stage 1 tables. **Output (2a):** the
+`search_result_rule_decision` table of `data/database.sqlite`. 2b is still a CSV
+script: it reads `data/filtered_candidates.csv`, which nothing writes until 2b
+moves to the database, and writes `data/llm_filtered_candidates.csv`. 2b also
 saves its model replies and every run's results in `data/database.sqlite`; see
 [Saved model replies](#saved-model-replies).
 
-`filter_candidates.py` is a thin entry point. Its `main()` runs two steps in
-order:
+`filter_candidates.py` currently runs 2a only, as its own `run` row (options
+`--db --note --unitids --unitids-file`); 2b is run with `llm_triage.py`.
 
-- **2a, rule-based:**
-  `rule_based_filtering.run_rule_based_filter(input_csv, output_csv)` holds all
-  the logic. It loads the keyword lists, reads the Stage 1 CSV (raising
-  `ValueError` if a Stage 1 column is missing), applies the rules to each row,
-  writes every row to the output, and prints a count of rows discarded per
-  reason.
-- **2b, LLM triage:** `llm_triage.run_llm_triage(output_csv, llm_output_csv)`
-  reads the 2a file. See [LLM triage (2b)](#llm-triage-2b).
+- **2a, rule-based:** `rule_based_filtering.run_stage(conn, run_id=..., unitids=...,
+  keyword_lists=...)` holds all the logic. It reads the in-scope `search_results`
+  with their joined snippets and, in one transaction, replaces their rows in
+  `search_result_rule_decision` (`kept`, a bare `exclusion_reason`, and the
+  keywords found). Rows outside the scope are untouched. The CLI prints the count
+  discarded per reason.
+- **2b, LLM triage:** `llm_triage.run_llm_triage(input_csv, output_csv)` reads a
+  2a-shaped CSV. See [LLM triage (2b)](#llm-triage-2b).
 
-`--llm-output` sets the 2b path. The full design is in
+The full design is in
 [`specs/stage2b_llm_triage/`](../../specs/stage2b_llm_triage/spec.md).
 
 ## Rules (2a)
 
 A row is discarded for the first of these that matches, checked in this order:
 
-1. **Sentinel row** (`search_row_format_util.is_sentinel`), reason
-   `sentinel_row`.
-2. **URL rule**, matched against the lowercased full URL:
+1. **URL rule**, matched against the lowercased full URL:
    - `pdf`: the URL path ends in `.pdf`.
    - `news`: URL contains `blog`, `news`, `article`, `dailydigest`, `stories`,
      `story` or `forum`.
    - `event`: URL contains `rsvp`, `event` or `calendar`.
    - `storefront`: URL contains `store`, `shop` or `market`.
-3. **Keyword gate**, reason `snippets_has_no_club_or_ttrpg_keywords`:
+2. **Keyword gate**, reason `snippets_has_no_club_or_ttrpg_keywords`:
    `result_title` + `result_snippet` contains no club keyword and no TTRPG
    keyword. Keywords come from `config/club_keywords.txt` and
    `config/ttrpg_keywords.txt`, matched as case-insensitive substrings (not
@@ -48,22 +46,18 @@ for now.
 
 ## Output
 
-Every input row is written, kept or discarded, so the file is an audit trail.
-Stage 3 renders only `keep` rows. Column list:
-[`data_flow.md`](../data_flow.md).
+Every search result gets a decision row, kept or discarded, so the table is an
+audit trail. Column list: [`data_flow.md`](../data_flow.md).
 
-`decision` is `keep` or `discard_` plus a reason. The reasons are
-`schema.DISCARD_REASONS`: `pdf`, `news`, `event`, `storefronts`,
-`snippets_has_no_club_or_ttrpg_keywords` and `sentinel_row`. The reason names
-are used for the decision, the printed counts and the code, so add a new one in
-`schema.py` only.
+`exclusion_reason` is `NULL` when kept, else one of
+`schema.RULE_EXCLUSION_REASONS`, bare: `pdf`, `news`, `event`, `storefronts`,
+`snippets_has_no_club_or_ttrpg_keywords` (there is no sentinel reason: the
+database has no sentinel rows). Add a new reason in `schema.py` only. The CSV
+form `discard_<reason>` (`schema.DISCARD_REASONS`) remains for the 2b and Stage 3
+CSVs until they move.
 
-Downstream stages test `schema.is_keep(row)` (exactly `keep`), so any other
-value is treated as a discard.
-
-Stage 2 drops Stage 1's `result_score` on purpose: the search engine's relevance
-score wasn't a reliable signal, so it isn't in `SEARCH_FIELDNAMES` and no later
-stage sees it.
+Stage 2 never reads `result_score`: the search engine's relevance score wasn't a
+reliable signal.
 
 ## Design choices
 
@@ -90,8 +84,9 @@ stage sees it.
 
 - `rule_based_filtering.py` reads no files and needs no network or API key at
   import time.
-- The entry point is `rule_based_filtering.apply_rules(row, keyword_lists)`,
-  which returns `decision` and the two keyword columns. `discard_reason` and
+- `rule_based_filtering.apply_rules(row, keyword_lists)` takes a dict with
+  `result_url`, `result_title` and `result_snippet` and returns `kept`,
+  `exclusion_reason` and the two keyword lists. `discard_reason` and
   `url_filtering_reason` return the reason name only.
 - Tests: `tests/test_rule_based_filtering.py`,
   `tests/test_filter_candidates.py`.
