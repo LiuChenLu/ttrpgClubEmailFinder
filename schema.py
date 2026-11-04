@@ -58,6 +58,16 @@ INSTITUTION_EXCLUSION_REASONS = (
 )
 
 
+# `search.status`: `no_results` is a search that returned no hit with a URL.
+SEARCH_STATUS_OK = "ok"
+SEARCH_STATUS_NO_RESULTS = "no_results"
+SEARCH_STATUS_ERROR = "error"
+SEARCH_STATUSES = (SEARCH_STATUS_OK, SEARCH_STATUS_NO_RESULTS, SEARCH_STATUS_ERROR)
+
+# `search_results.raw_content_status`: the search-time page fetch outcome.
+RAW_CONTENT_STATUSES = ("succeeded", "empty", "missing")
+
+
 # --- Stage 0: institutions.csv ------------------------------------------------
 
 # Legacy: Stage 0 no longer writes this file (it fills the `institutions` table),
@@ -130,6 +140,9 @@ DISCARD_REASONS = (
     REASON_NO_KEYWORDS,
     REASON_SENTINEL_ROW,
 )
+# `search_result_rule_decision.exclusion_reason`: Stage 2a's reasons, bare. The
+# sentinel row reason is not one: the database has no sentinel rows.
+RULE_EXCLUSION_REASONS = tuple(r for r in DISCARD_REASONS if r != REASON_SENTINEL_ROW)
 
 
 def discard_decision(reason: str) -> str:

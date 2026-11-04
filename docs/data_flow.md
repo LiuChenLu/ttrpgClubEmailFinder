@@ -162,3 +162,64 @@ Primary key: (`run_id`, `unitid`).
 
 - `run_id`: foreign key to `run`.
 - `unitid`: foreign key to `institutions`.
+
+#### `search`
+
+Stage 1's fact table: one row per Tavily `search()` call, errors included. It
+cost credits, so a `BEFORE DELETE` trigger refuses deletes. The table exists
+(migration 0004) but no stage writes it yet.
+
+- `search_id`: primary key.
+- `run_id`: foreign key to `run`: the Stage 1 run that made the call.
+- `unitid`: foreign key to `institutions`.
+- `search_query`: the query text sent.
+- `params_json`: the call's settings (depth, max results, country, excluded
+  domains, raw-content flag), as JSON.
+- `status`: one of `schema.SEARCH_STATUSES`: `ok`, `no_results` (no hit with a
+  URL) or `error` (the call raised).
+- `error`: `str(exception)` on `error`, else `NULL`.
+- `raw_response`: Tavily's reply as JSON, untouched, so text can be
+  re-normalized without a new search. `NULL` on `error`.
+- `searched_at`: UTC, set by SQLite.
+
+#### `search_results`
+
+Stage 1's fact table: one row per (institution, URL). The first search to see a
+URL supplies its title, score and content. Deletes are refused. Unique on
+(`unitid`, `result_url`).
+
+- `search_result_id`: primary key.
+- `unitid`: foreign key to `institutions`.
+- `first_search_id`: foreign key to `search`: the first search that returned the
+  URL.
+- `result_url`: the normalized URL.
+- `result_title`: the normalized title.
+- `result_score`: the search API's relevance score.
+- `raw_content_status`: one of `schema.RAW_CONTENT_STATUSES`: the search-time
+  fetch outcome.
+- `result_raw_content`: page text as markdown. `NULL` unless `succeeded`.
+
+#### `search_result_snippet`
+
+Stage 1's fact table: one snippet per (result, search), so a URL found by two
+queries keeps both snippets. Deletes are refused. Primary key:
+(`search_result_id`, `search_id`). The views `search_result_snippets` (all of a
+result's snippets joined, in no guaranteed order) and `rule_kept` (results Stage
+2a kept, with their joined snippets) read it; views are not checked by
+`tests/test_docs.py`.
+
+- `search_result_id`: foreign key to `search_results`.
+- `search_id`: foreign key to `search`.
+- `snippet`: the normalized snippet text.
+
+#### `search_result_rule_decision`
+
+Stage 2a's output: one row per search result (no stage writes it yet). Rules: [stage 2](stages/stage2_filter_candidates.md).
+
+- `search_result_id`: primary key. Foreign key to `search_results`.
+- `run_id`: foreign key to `run`: the Stage 2a run that wrote the row.
+- `kept`: 1 if the result passed every rule, else 0.
+- `exclusion_reason`: `NULL` if kept, else one of
+  `schema.RULE_EXCLUSION_REASONS`, bare (`pdf`, not `discard_pdf`).
+- `club_keywords_found`: JSON list of club keywords found in title + snippet.
+- `ttrpg_keywords_found`: JSON list of TTRPG keywords found in title + snippet.

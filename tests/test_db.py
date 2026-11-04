@@ -320,3 +320,120 @@ def test_a_child_run_points_at_its_parent(conn):
         "SELECT parent_run_id FROM run WHERE run_id = ?", (child,)
     ).fetchone()
     assert row["parent_run_id"] == parent
+
+
+# --- migration 0004: search tables --------------------------------------------------
+
+SEARCH_FACT_TABLES = ("search", "search_results", "search_result_snippet")
+
+
+def add_search_rows(connection):
+    add_institution(connection)
+    connection.execute(
+        "INSERT INTO search (search_id, unitid, search_query, status)"
+        " VALUES (1, 1, 'q', 'ok')"
+    )
+    connection.execute(
+        "INSERT INTO search_results (search_result_id, unitid, first_search_id, result_url)"
+        " VALUES (1, 1, 1, 'https://a.edu/x')"
+    )
+    connection.execute(
+        "INSERT INTO search_result_snippet VALUES (1, 1, 'a snippet')"
+    )
+    connection.commit()
+
+
+def test_migration_0004_creates_the_search_tables_and_views(conn):
+    names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
+
+    assert {
+        "search", "search_results", "search_result_snippet",
+        "search_result_rule_decision", "search_result_snippets", "rule_kept",
+    } <= names
+
+
+def test_the_search_tables_are_strict_with_no_checks_or_not_nulls():
+    sql = (ROOT / "migrations" / "0004_create_search_tables.sql").read_text()
+    code = "\n".join(line.split("--")[0] for line in sql.splitlines())
+
+    assert code.count("STRICT") == 4
+    for word in ("CHECK", "NOT NULL"):
+        assert word not in code.upper()
+    assert code.upper().count("UNIQUE") == 1  # only search_results (unitid, url)
+
+
+@pytest.mark.parametrize("table", SEARCH_FACT_TABLES)
+def test_a_search_fact_table_refuses_deletes(conn, table):
+    add_search_rows(conn)
+
+    with pytest.raises(sqlite3.DatabaseError, match="costs money to recreate"):
+        conn.execute(f"DELETE FROM {table}")
+
+    assert count_rows(conn, table) == 1
+
+
+def test_the_rule_decision_table_can_be_replaced(conn):
+    add_search_rows(conn)
+    conn.execute(
+        "INSERT INTO search_result_rule_decision (search_result_id, kept)"
+        " VALUES (1, 1)"
+    )
+
+    conn.execute("DELETE FROM search_result_rule_decision")
+
+    assert count_rows(conn, "search_result_rule_decision") == 0
+
+
+def test_a_url_is_unique_per_institution(conn):
+    add_search_rows(conn)
+    add_institution(conn, unitid=2)
+
+    conn.execute(
+        "INSERT INTO search_results (unitid, result_url) VALUES (2, 'https://a.edu/x')"
+    )
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            "INSERT INTO search_results (unitid, result_url)"
+            " VALUES (1, 'https://a.edu/x')"
+        )
+
+
+def test_rule_kept_holds_only_kept_results_with_their_snippets(conn):
+    add_search_rows(conn)
+    conn.execute(
+        "INSERT INTO search_results (search_result_id, unitid, result_url)"
+        " VALUES (2, 1, 'https://a.edu/y')"
+    )
+    conn.executemany(
+        "INSERT INTO search_result_rule_decision (search_result_id, kept)"
+        " VALUES (?, ?)",
+        [(1, 1), (2, 0)],
+    )
+
+    rows = conn.execute("SELECT search_result_id, result_snippet FROM rule_kept")
+
+    assert [tuple(r) for r in rows] == [(1, "a snippet")]
+
+
+def test_search_rule_values_come_from_schema():
+    assert schema.SEARCH_STATUSES == ("ok", "no_results", "error")
+    assert schema.RAW_CONTENT_STATUSES == ("succeeded", "empty", "missing")
+    assert "sentinel_row" not in schema.RULE_EXCLUSION_REASONS
+    assert set(schema.RULE_EXCLUSION_REASONS) == (
+        set(schema.DISCARD_REASONS) - {"sentinel_row"}
+    )
+
+
+def test_migrating_from_version_3_keeps_every_reply_and_adds_the_search_tables(
+    tmp_path,
+):
+    path = str(tmp_path / "database.sqlite")
+    old = db.connect(path, migrations_up_to(tmp_path, 3))
+    save_prompt_and_replies(old, attempts=(1, 2))
+    old.close()
+
+    new = db.connect(path)
+
+    assert count_rows(new, "llm_triage_response") == 2
+    assert count_rows(new, "search") == 0
+    assert db.schema_version(new) == len(db.migration_files())
