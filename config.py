@@ -24,6 +24,9 @@ DEFAULT_LLM_FILTERED_CSV = "./data/llm_filtered_candidates.csv"
 # SQLite file for Stage 2b's saved model replies and results. Other stages'
 # output may move in later.
 DATABASE_PATH = "./data/database.sqlite"
+# The 2b eval harness (evals/llm_triage/) works in its own database, so eval
+# rows never mix with real institutions and results.
+EVAL_DATABASE_PATH = "./data/eval_triage.sqlite"
 # One NNNN_name.sql file per schema change, applied in name order.
 MIGRATIONS_DIR = "./migrations"
 # Output of stage 3

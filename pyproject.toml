@@ -20,5 +20,5 @@ py-modules = []
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "evals/llm_triage"]
 filterwarnings = ["ignore::DeprecationWarning:google.*"]

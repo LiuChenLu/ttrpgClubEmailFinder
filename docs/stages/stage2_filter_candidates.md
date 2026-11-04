@@ -260,6 +260,25 @@ The six token columns use the SDK's `usage_metadata` names
 (`schema.TRIAGE_USAGE_FIELDNAMES`); the SDK leaves a count out when it doesn't
 apply.
 
+## Eval harness
+
+`evals/llm_triage/` scores 2b against `labeled_coverage.csv` in its own database,
+`config.EVAL_DATABASE_PATH` (`data/eval_triage.sqlite`), never the main one:
+
+```bash
+python evals/llm_triage/eval_adapter.py            # load the labeled rows
+python llm_triage.py --db data/eval_triage.sqlite  # spends quota; ask first
+python evals/llm_triage/eval_scorer.py             # reads triage_decision_current
+```
+
+The adapter creates one institution per distinct name (negative `unitid`s;
+aliases and website from `--institutions-db`, default the main database opened
+read-only, with the eval's `institution_domain` as the fallback website), one
+`search_results` row per labeled row, and a kept 2a decision for each. It first
+copies saved prompts and replies from `--institutions-db` (`run_id` dropped), so
+replies already paid for are reused. Rerunning it changes nothing. An
+(institution, URL) pair repeated in the CSV is an error.
+
 ## Open gaps
 
 - Deduplicate URLs across institutions to catch duplicate clubs from colleges
@@ -272,8 +291,6 @@ apply.
 - Nothing prunes old runs: each run adds one `triage_decision` row per in-scope
   result. Never delete from `llm_triage_response`; those replies cost API calls.
 - `compare_triage_runs.py` skips the evidence quotes.
-- The eval harness (`evals/llm_triage/`) still builds and scores CSVs, so it
-  doesn't work with the database `llm_triage.py` until it is moved.
 - Each call prints an "automatic function calling" warning from `google-genai`.
 - `is_on_domain` takes the last two labels as the registrable domain, which is
   right for `.edu` only. Schools in one system (CUNY, KCTCS, PSU) share a

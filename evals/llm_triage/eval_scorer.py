@@ -1,21 +1,24 @@
-"""Score llm_triage's output against the labeled coverage set.
+"""Score llm_triage's decisions in the eval database against the labeled set.
 
-Scores the pipeline output (after the evidence check and the drop rule), not
+Scores the pipeline decision (after the evidence check and the drop rule), not
 the raw model reply. Writes every row the LLM got wrong to a report CSV.
 
-Usage: python eval_scorer.py LLM_OUTPUT_CSV [--labeled CSV] [--report CSV]
+Usage: python eval_scorer.py [--db DATABASE] [--labeled CSV] [--report CSV]
 Exit status is 1 if a gate row was falsely dropped or a labeled row is missing.
 """
 
 import argparse
 import csv
+import os
 import sys
 from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from schema import is_keep
+import config
+import db
+from schema import KEEP, is_keep
 
 HERE = Path(__file__).parent
 
@@ -46,6 +49,28 @@ REPORT_FIELDS = [
 def read_csv(path):
     with open(path, newline="", encoding="utf-8") as f:
         return list(csv.DictReader(f))
+
+
+def read_decisions(conn):
+    """The current 2b decision of every eval result, shaped like the old output
+    CSV rows (`decision` is `keep` or `discard_<reason>`, `triage_status` is
+    blank on success, blanks for NULL) so `score` doesn't change.
+    """
+    rows = []
+    for r in conn.execute(
+        "SELECT i.institution_name AS college_name, sr.result_url, td.kept,"
+        " td.exclusion_reason, td.status AS triage_status, td.page_type,"
+        " td.institution, td.page_type_certainty, td.institution_certainty,"
+        " td.title_evidence_for_page_type, td.url_evidence_for_page_type,"
+        " td.title_evidence_for_institution, td.url_evidence_for_institution"
+        " FROM triage_decision_current td"
+        " JOIN search_results sr ON sr.search_result_id = td.search_result_id"
+        " JOIN institutions i ON i.unitid = sr.unitid"
+    ):
+        row = {k: ("" if r[k] is None else r[k]) for k in r.keys()}
+        row["decision"] = KEEP if r["kept"] else f"discard_{r['exclusion_reason']}"
+        rows.append(row)
+    return rows
 
 
 def flag_for(expected, got):
@@ -104,13 +129,21 @@ def score(labeled_rows, output_rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("output_csv", help="the CSV run_llm_triage wrote")
+    parser.add_argument("--db", default=config.EVAL_DATABASE_PATH,
+                        help="the eval database llm_triage.py labeled")
     parser.add_argument("--labeled", default=HERE / "labeled_coverage.csv")
     parser.add_argument("--report", default=HERE / "wrong.csv")
     args = parser.parse_args()
 
     labeled = read_csv(args.labeled)
-    wrong, gate_total = score(labeled, read_csv(args.output_csv))
+    if not os.path.exists(args.db):
+        sys.exit(f"{args.db} not found: run eval_adapter.py, then llm_triage.py --db")
+    conn = db.connect(args.db)
+    try:
+        decisions = read_decisions(conn)
+    finally:
+        conn.close()
+    wrong, gate_total = score(labeled, decisions)
 
     with open(args.report, "w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=REPORT_FIELDS)
