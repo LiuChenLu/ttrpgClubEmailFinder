@@ -5,56 +5,46 @@ non-deterministic step, the LLM call, is `gemini_client_util.label_result`,
 passed in as an argument so tests (and a future swap of model) never touch this
 logic. Spec: specs/stage2b_llm_triage/spec.md.
 
-Fails open: a row whose call fails is kept with blank labels and a
-`triage_status`, because a false drop loses a club page for good.
+Fails open: a result whose call fails is kept with blank labels and a `status`,
+because a false drop loses a club page for good.
 
 Importing this module reads no files and needs no network access or API key.
-run_llm_triage() reads Stage 2a's CSV and writes the Stage 2b CSV.
+run_stage() reads the in-scope `rule_kept` rows and adds one `triage_decision`
+row per result for the run.
 """
 
 from __future__ import annotations
 
 import argparse
-import csv
+import json
+import sqlite3
 from collections import Counter
-from collections.abc import Callable
-from datetime import datetime, timezone
+from collections.abc import Callable, Sequence
 
 import db
 import gemini_client_util
+import stage_cli
 import triage_store
 from config import (
-    DATABASE_PATH,
-    DEFAULT_FILTERED_CSV,
-    DEFAULT_LLM_FILTERED_CSV,
     TRIAGE_MAX_ATTEMPTS,
-    TRIAGE_MODEL,
     TRIAGE_PROMPT_VERSION,
 )
 from schema import (
     CERTAINTY_PROBABLE,
-    FILTERED_FIELDNAMES,
     INSTITUTION_NOT_SUPPORTED,
     INSTITUTION_UNKNOWN,
-    KEEP,
-    LLM_FILTERED_FIELDNAMES,
     PAGE_TYPE_OTHER,
     REASON_WRONG_INSTITUTION,
     REASON_WRONG_INSTITUTION_AND_PAGE_TYPE,
     REASON_WRONG_PAGE_TYPE,
-    TRIAGE_DISCARD_REASONS,
     TRIAGE_ENUM_VALUES,
+    TRIAGE_EXCLUSION_REASONS,
     TRIAGE_LABEL_FIELDNAMES,
-    TRIAGE_NEW_FIELDNAMES,
     TRIAGE_STATUS_API_ERROR,
     TRIAGE_STATUS_CACHE_MISS,
     TRIAGE_STATUS_INVALID_OUTPUT,
-    discard_decision,
-    is_keep,
-    require_columns,
+    TRIAGE_STATUSES,
 )
-from search_row_format_util import is_sentinel
-from stage_cli import build_parser
 from url_parsing_utils import extract_host, registrable_domain
 
 ON_DOMAIN = "on_domain"
@@ -110,25 +100,29 @@ def is_on_domain(url: str, website: str) -> bool:
     return host == domain or host.endswith("." + domain)
 
 
-def is_triage_candidate(row: dict) -> bool:
-    """Only rows Stage 2a kept go to the model; sentinels never do."""
-    return is_keep(row) and not is_sentinel(row)
+def _aliases(value: str | None) -> list[str]:
+    """`institutions.aliases` is a JSON list; NULL or blank means none."""
+    if not value:
+        return []
+    return [a.strip() for a in json.loads(value) if a.strip()]
 
 
-def build_triage_input(row: dict) -> dict:
-    """The only fields of a row the model sees.
+def build_triage_input(row) -> dict:
+    """The only fields of a result the model sees.
 
-    Official aliases only: `generated_aliases`, the snippet and the page text
-    are not sent.
+    `row` is a table row (or dict) with `institution_name`, the JSON `aliases`,
+    `official_website`, `result_url` and `result_title`. Official aliases only:
+    the snippet and the page text are not sent. The dict must stay identical for
+    the same text, or every saved reply stops matching (see the parity test).
     """
     url = row["result_url"]
     return {
-        "university": row["college_name"],
-        "aliases": [a.strip() for a in row["aliases"].split("|") if a.strip()],
+        "university": row["institution_name"],
+        "aliases": _aliases(row["aliases"]),
         "url": url,
         "title": row["result_title"],
         "domain_relation": (
-            ON_DOMAIN if is_on_domain(url, row["website"]) else NOT_ON_DOMAIN
+            ON_DOMAIN if is_on_domain(url, row["official_website"] or "") else NOT_ON_DOMAIN
         ),
     }
 
@@ -216,16 +210,18 @@ def cached_label_result(
     send_request: Callable[[dict], object] | None = None,
     cache_only: bool = False,
     stats: Counter | None = None,
+    run_id: int | None = None,
 ) -> Callable[[dict, int], dict]:
     """A `label_result` that reads the saved reply for (input, attempt) first.
 
-    On a miss it calls `send_request` and saves the reply before returning it.
-    An exception from `send_request` propagates and saves nothing, so a failed
-    call is never replayed. An invalid reply is saved like any other: a later
-    run replays the same bad answer, then the same retry, at no cost. With
-    `cache_only` a miss raises `triage_store.CacheMiss` and the model is never
-    called. `stats` counts "saved" and "called". `send_request` defaults to
-    `gemini_client_util.send_request`; tests pass a fake.
+    On a miss it calls `send_request` and saves the reply (marked with `run_id`)
+    without committing: `run_stage` commits it together with the result's
+    decision row. An exception from `send_request` propagates and saves
+    nothing, so a failed call is never replayed. An invalid reply is saved like
+    any other: a later run replays the same bad answer, then the same retry, at
+    no cost. With `cache_only` a miss raises `triage_store.CacheMiss` and the
+    model is never called. `stats` counts "saved" and "called". `send_request`
+    defaults to `gemini_client_util.send_request`; tests pass a fake.
     """
     stats = stats if stats is not None else Counter()
     send_request = send_request or gemini_client_util.send_request
@@ -239,7 +235,9 @@ def cached_label_result(
         if cache_only:
             raise triage_store.CacheMiss(f"no saved reply for attempt {attempt}")
         details = gemini_client_util.response_details(send_request(request))
-        triage_store.put_response(conn, request, attempt, details)
+        triage_store.put_response(
+            conn, request, attempt, details, run_id=run_id, commit=False
+        )
         stats["called"] += 1
         total_tokens = details["total_token_count"]
         if total_tokens is None:
@@ -257,8 +255,8 @@ def cached_label_result(
 def label_with_retry(
     triage_input: dict, label_result: Callable[[dict, int], dict]
 ) -> tuple[dict, str, int | None]:
-    """(checked labels, triage_status, attempt). Labels are blank when status
-    isn't, and `attempt` is the try whose reply gave the labels (None if none).
+    """(checked labels, status, attempt). Labels are blank when status isn't,
+    and `attempt` is the try whose reply gave the labels (None if none).
 
     `label_result(triage_input, attempt)` gets the attempt number (1-based) so a
     saved reply can be found for each try. An exception from the client is
@@ -282,207 +280,179 @@ def label_with_retry(
 
 
 def triage_row(
-    row: dict,
-    label_result: Callable[[dict, int], dict] = uncached_label_result,
-    model: str = TRIAGE_MODEL,
-    prompt_version: str = TRIAGE_PROMPT_VERSION,
+    row, label_result: Callable[[dict, int], dict] = uncached_label_result
 ) -> dict:
-    """The Stage 2b columns for one Stage 2a row: `decision` and
-    TRIAGE_NEW_FIELDNAMES, plus `attempt`, the try whose reply gave the labels
-    (None if there are no labels). `attempt` is not a CSV column.
-
-    A row that isn't a candidate keeps its decision and gets every new column
-    blank, model and prompt version included, since nothing labeled it.
+    """The Stage 2b result for one `rule_kept` row: the labels, `status` (""
+    on success), `attempt` (the try whose reply gave the labels, None if none),
+    `kept` and `exclusion_reason` (None when kept). A failed call keeps the row.
     """
-    updates = dict.fromkeys(TRIAGE_NEW_FIELDNAMES, "")
-    if not is_triage_candidate(row):
-        return {**updates, "decision": row["decision"], "attempt": None}
-
     labels, status, attempt = label_with_retry(build_triage_input(row), label_result)
     reason = None if status else drop_reason(labels)
     return {
-        **updates,
         **labels,
-        "decision": discard_decision(reason) if reason else row["decision"],
-        "triage_status": status,
-        "triage_model": model,
-        "triage_prompt_version": prompt_version,
+        "status": status,
         "attempt": attempt,
+        "kept": reason is None,
+        "exclusion_reason": reason,
     }
 
 
-def result_row(row: dict, result: dict) -> dict:
-    """The `llm_triage_result` values for one Stage 2a row and its `triage_row`.
+# --- The database step -------------------------------------------------------------
 
-    Rows that weren't sent to the model have a NULL `input_hash`. A row with no
-    labels (not sent, or failed) has NULL labels, so it can't be mistaken for a
-    labeled row whose evidence quotes are legitimately empty. Blank status,
-    model and prompt version are NULL too.
+
+def run_args(cache_only: bool) -> dict:
+    """The settings saved in the run's `args_json` (read by the `triage_run`
+    view). Model, prompt and settings don't depend on the row, so a request
+    built from an empty input describes the run.
     """
-    sent = is_triage_candidate(row)
-    labeled = result["page_type"] != ""
-    values = {
-        "unitid": row["unitid"],
-        "result_url": row["result_url"],
-        "stage2a_decision": row["decision"],
-        "decision": result["decision"],
-        "input_hash": None,
-        "attempt": result["attempt"],
+    request = gemini_client_util.build_request({})
+    return {
+        "model": request["model"],
+        "prompt_hash": triage_store.prompt_hash(request),
+        "prompt_version": TRIAGE_PROMPT_VERSION,
+        "temperature": request["temperature"],
+        "thinking_level": request["thinking_level"],
+        "cache_only": cache_only,
     }
-    if sent:
-        request = gemini_client_util.build_request(build_triage_input(row))
-        values["input_hash"] = triage_store.input_hash(request)
-    for name in TRIAGE_LABEL_FIELDNAMES:
-        values[name] = result[name] if labeled else None
-    for name in ("triage_status", "triage_model", "triage_prompt_version"):
-        values[name] = result[name] or None
-    return values
 
 
-# --- The CSV step ------------------------------------------------------------------
+_SCOPE_CHUNK = 500  # stay well under SQLite's bound-variable limit
 
 
-def git_state(cwd: str | None = None) -> tuple[str | None, bool | None]:
-    """(HEAD commit, whether the working tree has uncommitted changes), so a run
-    records which code made it. (None, None) when this isn't a git checkout or
-    git isn't installed. `db.git_state` does the work and counts the files; the
-    Stage 2b run table still stores only whether there were any.
-    """
-    commit, changed_files = db.git_state(cwd)
-    return commit, None if changed_files is None else changed_files > 0
+def _in_scope_rows(
+    conn: sqlite3.Connection, unitids: Sequence[int] | None
+) -> list[sqlite3.Row]:
+    query = (
+        "SELECT rk.search_result_id, rk.unitid, rk.result_url, rk.result_title,"
+        " i.institution_name, i.aliases, i.official_website"
+        " FROM rule_kept rk JOIN institutions i ON i.unitid = rk.unitid"
+    )
+    if unitids is None:
+        return conn.execute(query + " ORDER BY rk.search_result_id").fetchall()
+    rows: list[sqlite3.Row] = []
+    for i in range(0, len(unitids), _SCOPE_CHUNK):
+        chunk = list(unitids[i:i + _SCOPE_CHUNK])
+        marks = ",".join("?" * len(chunk))
+        rows += conn.execute(
+            f"{query} WHERE rk.unitid IN ({marks}) ORDER BY rk.search_result_id",
+            chunk,
+        ).fetchall()
+    return rows
 
 
-def run_llm_triage(
-    input_csv: str = DEFAULT_FILTERED_CSV,
-    output_csv: str = DEFAULT_LLM_FILTERED_CSV,
-    label_result: Callable[[dict, int], dict] | None = None,
-    database_path: str = DATABASE_PATH,
-    cache_only: bool = False,
+def run_stage(
+    conn: sqlite3.Connection,
+    *,
+    run_id: int,
+    unitids: Sequence[int] | None,
     send_request: Callable[[dict], object] | None = None,
-    note: str | None = None,
-    get_git_state: Callable[[], tuple[str | None, bool | None]] = git_state,
-) -> int | None:
-    """Read Stage 2a's CSV, triage the kept rows, and write every row out.
+    cache_only: bool = False,
+) -> Counter:
+    """Triage every in-scope result Stage 2a kept and add one `triage_decision`
+    row per result under `run_id`. Earlier runs' rows are kept.
 
-    By default every reply goes through the database at `database_path`: a
-    saved reply is reused and Gemini is called only for a miss. `cache_only`
-    never calls Gemini; a miss keeps the row with `triage_status=cache_miss`.
-    `send_request` replaces the Gemini call but keeps the database (for tests).
-    A `label_result` replaces all of that: the database isn't opened and
-    `cache_only` is ignored.
+    Each reply is read from `llm_triage_response` first; Gemini
+    (`send_request`, default `gemini_client_util.send_request`) is called only
+    for a miss, and never with `cache_only` (a miss is then kept with status
+    `cache_miss`). A new reply and its decision row commit together, so a
+    crash loses at most the result in flight and a rerun pays only for the rest.
 
-    With the database, the run and one `llm_triage_result` row per input row
-    are saved together at the end, under a new `run_id` that is returned (None
-    without the database). Earlier runs are never changed, so runs with another
-    model, prompt or label rules can be compared with compare_triage_runs.py.
-    A run that crashes saves no run, but its model replies are already saved, so
-    running again costs nothing for them. `note` is free text stored with the run.
+    Returns counts: `kept`, each exclusion reason, each status, and the reply
+    counts `saved`, `called` and token totals.
     """
-    started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    decision_counts = Counter()
-    status_counts = Counter()
-    reply_counts = Counter()
-    results = []
-    run_id = None
-
-    with open(input_csv, newline="", encoding="utf-8") as f_in:
-        reader = csv.DictReader(f_in)
-        require_columns(input_csv, reader.fieldnames, FILTERED_FIELDNAMES)
-
-        # Opened only after the column check, so a bad input creates no file.
-        conn = None
-        if label_result is None:
-            conn = triage_store.connect(database_path)
-            label_result = cached_label_result(
-                conn, send_request, cache_only=cache_only, stats=reply_counts
-            )
+    counts: Counter = Counter()
+    label_result = cached_label_result(
+        conn, send_request, cache_only=cache_only, stats=counts, run_id=run_id
+    )
+    for row in _in_scope_rows(conn, unitids):
+        request = gemini_client_util.build_request(build_triage_input(row))
         try:
-            with open(output_csv, "w", newline="", encoding="utf-8") as f_out:
-                writer = csv.DictWriter(
-                    f_out, fieldnames=LLM_FILTERED_FIELDNAMES, extrasaction="ignore"
-                )
-                writer.writeheader()
-
-                for row in reader:
-                    result = triage_row(row, label_result)
-                    writer.writerow({**row, **result})
-                    if conn is not None:
-                        results.append(result_row(row, result))
-                    decision_counts[result["decision"]] += 1
-                    if result["triage_status"]:
-                        status_counts[result["triage_status"]] += 1
-            if conn is not None:
-                commit, dirty = get_git_state()
-                run_id = triage_store.save_run(
-                    conn,
-                    # Model, prompt and settings don't depend on the row, so any
-                    # request describes the run, even when no row was sent.
-                    gemini_client_util.build_request({}),
-                    results,
-                    started_at=started_at,
-                    prompt_version=TRIAGE_PROMPT_VERSION,
-                    input_csv=input_csv,
-                    cache_only=cache_only,
-                    git_commit=commit,
-                    git_dirty=dirty,
-                    note=note,
-                )
-        finally:
-            if conn is not None:
-                conn.close()
-
-    print("LLM triage rows by decision:")
-    print(f"  {KEEP}: {decision_counts[KEEP]}")
-    for reason in TRIAGE_DISCARD_REASONS:
-        print(f"  {reason}: {decision_counts[discard_decision(reason)]}")
-    for status in (
-        TRIAGE_STATUS_API_ERROR,
-        TRIAGE_STATUS_INVALID_OUTPUT,
-        TRIAGE_STATUS_CACHE_MISS,
-    ):
-        print(f"  triage failed, kept ({status}): {status_counts[status]}")
-    if conn is not None:
-        print(
-            f"  model replies: {reply_counts['saved']} saved, "
-            f"{reply_counts['called']} new calls"
-        )
-        total_tokens = reply_counts["total_token_count"]
-        if reply_counts["total_token_count_missing"]:
-            total_usage = (
-                f"{total_tokens} total "
-                f"({reply_counts['total_token_count_missing']} response(s) "
-                "missing total token usage)"
+            result = triage_row(row, label_result)
+            labeled = not result["status"]
+            triage_store.save_decision(
+                conn,
+                run_id=run_id,
+                search_result_id=row["search_result_id"],
+                input_hash=triage_store.input_hash(request),
+                attempt=result["attempt"],
+                labels=result if labeled else None,
+                status=result["status"] or None,
+                exclusion_reason=result["exclusion_reason"],
+                commit=False,
             )
-        else:
-            total_usage = f"{total_tokens} total"
-        print(
-            f"  token usage (new calls): {total_usage}, "
-            f"{reply_counts['cached_content_token_count']} cached-content"
+            conn.commit()
+        except BaseException:
+            conn.rollback()
+            raise
+        counts[result["exclusion_reason"] or "kept"] += 1
+        if result["status"]:
+            counts[result["status"]] += 1
+    return counts
+
+
+def print_summary(run_id: int, counts: Counter) -> None:
+    print(f"Stage 2b run {run_id}: kept {counts['kept']}. Dropped by reason:")
+    for reason in TRIAGE_EXCLUSION_REASONS:
+        print(f"  {reason}: {counts[reason]}")
+    for status in TRIAGE_STATUSES:
+        print(f"  triage failed, kept ({status}): {counts[status]}")
+    print(f"  model replies: {counts['saved']} saved, {counts['called']} new calls")
+    total_usage = f"{counts['total_token_count']} total"
+    if counts["total_token_count_missing"]:
+        total_usage += (
+            f" ({counts['total_token_count_missing']} response(s) "
+            "missing total token usage)"
         )
-        print(f"  saved as run {run_id} (compare runs: compare_triage_runs.py)")
-    return run_id
+    print(
+        f"  token usage (new calls): {total_usage}, "
+        f"{counts['cached_content_token_count']} cached-content"
+    )
+    print("  compare runs: compare_triage_runs.py")
 
 
 def add_run_arguments(parser: argparse.ArgumentParser) -> None:
-    """The Stage 2b options shared by this script and filter_candidates.py."""
+    """--db, --note, the scope options and --cache-only. filter_candidates.py
+    uses the same set for 2a and 2b.
+    """
+    stage_cli.add_database_arguments(parser)
+    stage_cli.add_scope_arguments(parser)
     parser.add_argument(
         "--cache-only", action="store_true",
         help="use saved model replies only; never call Gemini",
     )
-    parser.add_argument(
-        "--note", default=None,
-        help="free text saved with the run, e.g. what you changed",
+
+
+def run_from_args(
+    args: argparse.Namespace, send_request: Callable[[dict], object] | None = None
+) -> int:
+    """Open the database, run Stage 2b as its own `run` row, return its id."""
+    conn = db.connect(args.database_path)
+    try:
+        try:
+            unitids = stage_cli.resolve_scope(args, conn)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+        run_id = db.start_run(
+            conn, "2b", run_args(args.cache_only), unitids=unitids, note=args.note
+        )
+        counts = run_stage(
+            conn, run_id=run_id, unitids=unitids,
+            send_request=send_request, cache_only=args.cache_only,
+        )
+        db.finish_run(conn, run_id)
+    finally:
+        conn.close()
+    print_summary(run_id, counts)
+    return run_id
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Stage 2b: LLM triage of the results Stage 2a kept."
     )
+    add_run_arguments(parser)
+    run_from_args(parser.parse_args(argv))
 
 
 if __name__ == "__main__":
-    parser = build_parser(
-        "Stage 2b: LLM triage of the rows Stage 2a kept.",
-        DEFAULT_FILTERED_CSV,
-        DEFAULT_LLM_FILTERED_CSV,
-    )
-    add_run_arguments(parser)
-    args = parser.parse_args()
-    run_llm_triage(
-        args.input_csv, args.output_csv, cache_only=args.cache_only, note=args.note
-    )
+    main()

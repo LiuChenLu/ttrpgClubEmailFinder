@@ -19,19 +19,20 @@ under `data/` (gitignored). The stage table is in
 ```bash
 python build_institution_dataset.py
 python fetch_candidates.py --unitids 129020   # Stage 1, a cheap sample
-python filter_candidates.py --unitids 129020  # Stage 2a
+python filter_candidates.py --unitids 129020 --cache-only  # Stage 2a, then 2b
 python render_candidates.py
 python extract_contact_info.py
 ```
 
-Stage 2b saves every Gemini reply and each run's results in
-`data/database.sqlite`, so a rerun reuses the replies for free. List and compare
+Stage 2b saves every Gemini reply and each run's decisions in
+`data/database.sqlite`, so a rerun reuses the replies for free; drop
+`--cache-only` to call Gemini for replies not saved yet. List and compare
 runs with `python compare_triage_runs.py --list` (usage is in the script's
 docstring; details in
 [`docs/stages/stage2_filter_candidates.md`](docs/stages/stage2_filter_candidates.md)).
 
-Stages 0, 1 and 2a read and write `data/database.sqlite`
-(`--db` to use another file). Stages 2b, 3 and 4 still take `--input` and
+Stages 0, 1, 2a and 2b read and write `data/database.sqlite`
+(`--db` to use another file). Stages 3 and 4 still take `--input` and
 `--output`; they move to the database in later phases of
 [`specs/backlog/sqlite_migration.md`](specs/backlog/sqlite_migration.md), and
 until then nothing produces the CSVs they read. Stage 1 searches every kept

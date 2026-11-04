@@ -1,26 +1,26 @@
-"""Offline tests of compare_triage_runs.py. Builds runs with triage_store.save_run
-in a temporary database; never calls Gemini."""
+"""Offline tests of compare_triage_runs.py. Builds Stage 2b runs and their
+`triage_decision` rows in a temporary database; never calls Gemini."""
 
 import sqlite3
 
 import pytest
 
 import compare_triage_runs as compare
+import db as database
 import gemini_client_util
+import llm_triage
 import schema
 import triage_store
 
-RUN_ARGS = dict(
-    started_at="2026-10-25T12:00:00+00:00", prompt_version="v0",
-    input_csv="filtered.csv", cache_only=False, git_commit="abc1234567890",
-    git_dirty=False, note=None,
-)
+COMMIT = "abc1234567890"
 
 
-def result(unitid="1", url="https://example.edu/a", **overrides):
-    values = dict.fromkeys(schema.TRIAGE_RESULT_ROW_FIELDNAMES)
+def result(unitid=1, url="https://example.edu/a", **overrides):
+    """One decision row; `decision` and `triage_status` are spelled as the
+    report shows them and stored as `kept`/`exclusion_reason` and `status`."""
+    values = dict.fromkeys(schema.TRIAGE_LABEL_FIELDNAMES)
     values.update(
-        unitid=unitid, result_url=url, stage2a_decision="keep", decision="keep",
+        unitid=unitid, url=url, decision="keep", triage_status=None,
         page_type="tabletop_club", page_type_certainty="clear",
         institution="supported", institution_certainty="clear",
     )
@@ -28,23 +28,54 @@ def result(unitid="1", url="https://example.edu/a", **overrides):
     return values
 
 
+def _result_id(conn, unitid, url):
+    conn.execute("INSERT OR IGNORE INTO institutions (unitid, kept) VALUES (?, 1)", (unitid,))
+    conn.execute(
+        "INSERT OR IGNORE INTO search_results (unitid, result_url) VALUES (?, ?)",
+        (unitid, url),
+    )
+    return conn.execute(
+        "SELECT search_result_id FROM search_results WHERE unitid = ? AND result_url = ?",
+        (unitid, url),
+    ).fetchone()[0]
+
+
 @pytest.fixture
 def db(tmp_path):
     path = str(tmp_path / "database.sqlite")
-    conn = triage_store.connect(path)
-    request = gemini_client_util.build_request({})
+    conn = database.connect(path)
 
-    def save(results, **overrides):
-        return triage_store.save_run(
-            conn, request, results, **{**RUN_ARGS, **overrides}
+    def save(results, note=None, git_dirty=False, cache_only=False, finished=True,
+             args=None):
+        run_id = database.start_run(
+            conn, "2b", args or llm_triage.run_args(cache_only), note=note,
+            get_git_state=lambda: (COMMIT, int(git_dirty)),
         )
+        for r in results:
+            kept = r["decision"] == schema.KEEP
+            conn.execute(
+                "INSERT INTO triage_decision (run_id, search_result_id, status, kept,"
+                f" exclusion_reason, {', '.join(schema.TRIAGE_LABEL_FIELDNAMES)})"
+                f" VALUES (?, ?, ?, ?, ?{', ?' * len(schema.TRIAGE_LABEL_FIELDNAMES)})",
+                (
+                    run_id, _result_id(conn, r["unitid"], r["url"]), r["triage_status"],
+                    int(kept),
+                    None if kept else r["decision"].removeprefix(schema.DISCARD_PREFIX),
+                    *(r[f] for f in schema.TRIAGE_LABEL_FIELDNAMES),
+                ),
+            )
+        conn.commit()
+        if finished:
+            database.finish_run(conn, run_id)
+        return run_id
 
-    return conn, save, path
+    yield conn, save, path
+    conn.close()
 
 
 def test_identical_runs_have_no_changes(db):
     conn, save, _ = db
-    rows = [result("1"), result("2")]
+    rows = [result(1), result(2)]
     a, b = save(rows), save(rows)
 
     c = compare.compare_runs(conn, a, b)
@@ -55,17 +86,17 @@ def test_identical_runs_have_no_changes(db):
 
 def test_a_changed_decision_is_found_with_the_fields_that_differ(db):
     conn, save, _ = db
-    a = save([result("1"), result("2")])
+    a = save([result(1), result(2)])
     b = save([
-        result("1"),
-        result("2", decision="discard_wrong_page_type", page_type="other"),
+        result(1),
+        result(2, decision="discard_wrong_page_type", page_type="other"),
     ])
 
     c = compare.compare_runs(conn, a, b)
 
     assert (c.in_both, c.identical) == (2, 1)
     (unitid, url, differences), = c.changed
-    assert unitid == "2"
+    assert unitid == 2
     assert differences == {
         "decision": ("keep", "discard_wrong_page_type"),
         "page_type": ("tabletop_club", "other"),
@@ -75,31 +106,34 @@ def test_a_changed_decision_is_found_with_the_fields_that_differ(db):
 
 def test_rows_in_only_one_run_are_listed_separately(db):
     conn, save, _ = db
-    a = save([result("1"), result("2")])
-    b = save([result("2"), result("3")])
+    a = save([result(1), result(2)])
+    b = save([result(2), result(3)])
 
     c = compare.compare_runs(conn, a, b)
 
-    assert c.only_in_a == [("1", "https://example.edu/a")]
-    assert c.only_in_b == [("3", "https://example.edu/a")]
+    assert c.only_in_a == [(1, "https://example.edu/a")]
+    assert c.only_in_b == [(3, "https://example.edu/a")]
     assert (c.in_both, c.identical) == (1, 1)
 
 
 def test_the_same_unitid_with_two_urls_is_two_rows(db):
     conn, save, _ = db
-    rows = [result("1", "https://a"), result("1", "https://b")]
+    rows = [result(1, "https://a"), result(1, "https://b")]
     a = save(rows)
-    b = save([result("1", "https://a"), result("1", "https://b", decision="discard_pdf")])
+    b = save([
+        result(1, "https://a"),
+        result(1, "https://b", decision="discard_wrong_institution"),
+    ])
 
     c = compare.compare_runs(conn, a, b)
 
-    assert [(u, url) for u, url, _ in c.changed] == [("1", "https://b")]
+    assert [(u, url) for u, url, _ in c.changed] == [(1, "https://b")]
 
 
 def test_null_and_a_value_are_a_difference_but_two_nulls_are_not(db):
     conn, save, _ = db
-    labeled = result("1")
-    failed = result("1", page_type=None, page_type_certainty=None, institution=None,
+    labeled = result(1)
+    failed = result(1, page_type=None, page_type_certainty=None, institution=None,
                     institution_certainty=None, triage_status="api_error")
     a, b, c_run = save([labeled]), save([failed]), save([failed])
 
@@ -143,14 +177,36 @@ def test_an_unknown_run_id_is_refused(db):
     conn, save, _ = db
     a = save([result()])
 
-    with pytest.raises(compare.RunNotFound, match="no run 99"):
+    with pytest.raises(compare.RunNotFound, match="no Stage 2b run 99"):
         compare.compare_runs(conn, a, 99)
+
+
+def test_a_run_of_another_stage_is_not_a_triage_run(db):
+    conn, save, _ = db
+    a = save([result()])
+    other = database.start_run(conn, "2a", {}, get_git_state=lambda: (None, None))
+
+    with pytest.raises(compare.RunNotFound):
+        compare.compare_runs(conn, a, other)
+
+
+def test_an_unfinished_run_is_flagged_in_the_report_and_the_list(db):
+    conn, save, _ = db
+    a = save([result()])
+    b = save([result()], finished=False)
+
+    c = compare.compare_runs(conn, a, b)
+
+    assert compare.unfinished_runs(c) == [b]
+    assert f"warning: run {b} has no finished_at" in compare.format_report(c)
+    assert f"run {a} has no finished_at" not in compare.format_report(c)
+    assert "(not finished)" in compare.format_runs(compare.list_runs(conn))
 
 
 def test_list_runs_shows_row_counts_and_the_note(db):
     conn, save, _ = db
-    save([result("1"), result("2")], note="baseline")
-    save([result("1")], git_dirty=True, cache_only=True)
+    save([result(1), result(2)], note="baseline")
+    save([result(1)], git_dirty=True, cache_only=True)
 
     runs = compare.list_runs(conn)
     text = compare.format_runs(runs)
@@ -163,11 +219,11 @@ def test_list_runs_shows_row_counts_and_the_note(db):
 
 def test_the_report_summarises_decision_moves_and_flags_a_different_prompt(db):
     conn, save, _ = db
-    a = save([result("1")], note="before")
+    a = save([result(1)], note="before")
     other = dict(gemini_client_util.build_request({}), system_instruction="changed")
-    b = triage_store.save_run(
-        conn, other, [result("1", decision="discard_wrong_page_type")],
-        **{**RUN_ARGS, "note": "after"},
+    b = save(
+        [result(1, decision="discard_wrong_page_type")], note="after",
+        args={**llm_triage.run_args(False), "prompt_hash": triage_store.prompt_hash(other)},
     )
 
     text = compare.format_report(compare.compare_runs(conn, a, b))
@@ -180,9 +236,9 @@ def test_the_report_summarises_decision_moves_and_flags_a_different_prompt(db):
 
 def test_the_report_limits_changed_rows_and_says_how_to_see_the_rest(db):
     conn, save, _ = db
-    ids = [str(i) for i in range(5)]
+    ids = range(5)
     a = save([result(i) for i in ids])
-    b = save([result(i, decision="discard_pdf") for i in ids])
+    b = save([result(i, decision="discard_wrong_institution") for i in ids])
     c = compare.compare_runs(conn, a, b)
 
     limited = compare.format_report(c, limit=2)
@@ -194,14 +250,13 @@ def test_the_report_limits_changed_rows_and_says_how_to_see_the_rest(db):
 
 def test_main_lists_and_compares_and_exits_zero(db, capsys):
     conn, save, path = db
-    a = save([result("1")])
-    b = save([result("1", decision="discard_pdf")])
-    conn.close()
+    a = save([result(1)])
+    b = save([result(1, decision="discard_wrong_institution")])
 
     assert compare.main(["--list", "--database", path]) == 0
     assert "run 1" in capsys.readouterr().out
     assert compare.main(["--a", str(a), "--b", str(b), "--database", path]) == 0
-    assert "keep -> discard_pdf" in capsys.readouterr().out
+    assert "keep -> discard_wrong_institution" in capsys.readouterr().out
 
 
 def test_main_reports_errors_on_stderr_and_exits_one(db, capsys, tmp_path):
@@ -209,7 +264,7 @@ def test_main_reports_errors_on_stderr_and_exits_one(db, capsys, tmp_path):
     save([result()])
 
     assert compare.main(["--a", "1", "--b", "9", "--database", path]) == 1
-    assert "no run 9" in capsys.readouterr().err
+    assert "no Stage 2b run 9" in capsys.readouterr().err
     missing = str(tmp_path / "nope.sqlite")
     assert compare.main(["--list", "--database", missing]) == 1
     assert "no database" in capsys.readouterr().err
@@ -238,15 +293,15 @@ def test_the_connection_is_read_only(db):
     conn = compare.open_readonly(path)
 
     with pytest.raises(sqlite3.OperationalError):
-        conn.execute("DELETE FROM llm_triage_run")
+        conn.execute("DELETE FROM triage_decision")
 
 
-def test_a_database_from_before_run_tracking_gives_a_clear_error(tmp_path, capsys):
+def test_a_database_older_than_the_code_gives_a_clear_error(tmp_path, capsys):
     path = tmp_path / "old.sqlite"
     sqlite3.connect(path).close()
 
     assert compare.main(["--list", "--database", str(path)]) == 1
-    assert "predates run tracking" in capsys.readouterr().err
+    assert "older than this code" in capsys.readouterr().err
 
 
 def test_the_docstring_documents_every_option():

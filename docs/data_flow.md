@@ -45,7 +45,7 @@ college. Starts with the Stage 0 columns except `distance`.
 ## Stage 2: `filtered_candidates.csv`
 
 **Legacy CSV contract.** Stage 2a now writes `search_result_rule_decision`
-(below); Stage 2b and Stage 3 still read a CSV shaped like this. Rule-based only. Every input row is written, so the file is an audit trail.
+(below); Stage 3 still reads a CSV shaped like this. Rule-based only. Every input row is written, so the file is an audit trail.
 Rules and decision values: [stage 2](stages/stage2_filter_candidates.md). The
 columns are `decision`, then the Stage 1 columns **without `result_score`**
 (dropped on purpose, so no later stage sees it), then the two audit columns.
@@ -56,16 +56,12 @@ columns are `decision`, then the Stage 1 columns **without `result_score`**
 
 ## Stage 2b: `llm_filtered_candidates.csv`
 
-LLM triage, run by `filter_candidates.py` after Stage 2a (see
-[stage 2](stages/stage2_filter_candidates.md)).
-Every Stage 2a row is written. The columns are all Stage 2a columns, then the
-ones below. `decision` keeps its position and is rewritten only for rows 2b
-drops. Stage 3 does not read this file yet.
-
-Rows 2a discarded, and sentinels, get every column below blank. The label
-fields are in the order the model returns them, evidence first. The same labels
-are also saved per run in the SQLite database, which is not a CSV: see
-[stage 2](stages/stage2_filter_candidates.md#database-columns).
+**Legacy CSV contract: nothing writes this file any more.** Stage 2b writes
+[`triage_decision`](#triage_decision) instead; the column lists stay in
+`schema.py` until the CSV code is removed. The columns were all Stage 2a
+columns, then the ones below, with `decision` rewritten only for rows 2b
+dropped and every column below blank for rows 2a discarded. The label fields
+are in the order the model returns them, evidence first.
 
 - `title_evidence_for_page_type`: quote from the title behind `page_type`
 - `url_evidence_for_page_type`: quote from the URL behind `page_type`
@@ -82,7 +78,7 @@ are also saved per run in the SQLite database, which is not a CSV: see
 
 `decision` gains three values: `discard_wrong_institution`,
 `discard_wrong_page_type` and `discard_wrong_institution_and_wrong_page_type`
-(`schema.TRIAGE_DISCARD_REASONS`).
+(`schema.TRIAGE_EXCLUSION_REASONS`).
 
 ## Stage 3: `rendered_results.csv`
 
@@ -227,3 +223,35 @@ scope. Rules: [stage 2](stages/stage2_filter_candidates.md).
   `schema.RULE_EXCLUSION_REASONS`, bare (`pdf`, not `discard_pdf`).
 - `club_keywords_found`: JSON list of club keywords found in title + snippet.
 - `ttrpg_keywords_found`: JSON list of TTRPG keywords found in title + snippet.
+
+#### `triage_decision`
+
+Stage 2b's output: one row per in-scope `rule_kept` result per run. Rows are
+only ever inserted, so every run's decisions stay side by side. Primary key:
+(`run_id`, `search_result_id`). The view `triage_decision_current` picks one row
+per result (the latest labeled run, else the latest run) and the view
+`candidate` keeps the rule-kept results whose current row has `kept = 1`. Labels
+and rules: [stage 2](stages/stage2_filter_candidates.md#llm-triage-2b).
+
+- `run_id`: foreign key to `run`: the Stage 2b run that wrote the row.
+- `search_result_id`: foreign key to `search_results`.
+- `input_hash`: the key of the request sent for the result
+  (`triage_store.input_hash`), set even when the call failed.
+- `attempt`: the try whose reply gave the labels; with `input_hash`, a foreign
+  key to `llm_triage_response`. `NULL` when there is no usable reply.
+- `title_evidence_for_page_type`: quote from the title behind `page_type`.
+- `url_evidence_for_page_type`: quote from the URL behind `page_type`.
+- `page_type`: `tabletop_club`, `conglomerate`, `other` or `unknown`.
+- `page_type_certainty`: `clear` or `probable`.
+- `title_evidence_for_institution`: quote from the title behind `institution`.
+- `url_evidence_for_institution`: quote from the URL behind `institution`.
+- `institution`: `supported`, `not_supported` or `unknown`.
+- `institution_certainty`: `clear` or `probable`.
+- `status`: `NULL` on success, else one of `schema.TRIAGE_STATUSES`
+  (`api_error`, `invalid_output`, `cache_miss`). The eight label columns are all
+  `NULL` when `status` is set, so a labeled row whose quotes are empty strings
+  can't be mistaken for an unlabeled one.
+- `kept`: 1 unless the labels gave a drop reason. A failed call is kept (fail
+  open).
+- `exclusion_reason`: `NULL` if kept, else one of
+  `schema.TRIAGE_EXCLUSION_REASONS`, bare (`wrong_page_type`).

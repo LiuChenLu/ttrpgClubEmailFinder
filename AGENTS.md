@@ -46,8 +46,9 @@ python fetch_candidates.py --unitids <id>   # a sample Stage 1 run
 
 Stage 2b calls Gemini, which spends quota. `tests/test_llm_triage_gemini_live_network.py`
 is skipped unless `RUN_GEMINI_LIVE_TESTS=1`; **never set it, or run
-`llm_triage.py` on a real input, without the user's approval.** Use a small
-`--input`/`--output` sample. `--cache-only` and `compare_triage_runs.py` never
+`llm_triage.py` or `filter_candidates.py` (it runs 2b after 2a) on real data
+without `--cache-only`, without the user's approval.** Use `--db /tmp/...` and a
+small `--unitids` sample. `--cache-only` and `compare_triage_runs.py` never
 call Gemini. `data/database.sqlite` holds saved replies that cost quota to
 recreate: never delete it or the `llm_triage_response` table.
 

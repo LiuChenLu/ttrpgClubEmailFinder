@@ -1,7 +1,9 @@
 """Compare two Stage 2b runs: which rows got a different label or decision.
 
-Every `llm_triage.py` (or `filter_candidates.py`) run is saved in the database
-as a numbered run, with the model, prompt, settings, git commit and your `--note`.
+Every `llm_triage.py` (or `filter_candidates.py`) run is a numbered Stage 2b row
+in the database's `run` table (read through the `triage_run` view), with the
+model, prompt, settings, git commit and your `--note`, and one `triage_decision`
+row per result it triaged.
 Change one thing (the model, the prompt, or the label rules in `llm_triage.py`),
 run Stage 2b again, then compare the two runs here. This script only reads the
 database. It never calls Gemini, never writes, and never creates a missing file.
@@ -9,8 +11,8 @@ database. It never calls Gemini, never writes, and never creates a missing file.
 Usage (from the repository root, with .venv active):
 
     python compare_triage_runs.py --list
-        Show every run: id, when, model, prompt version, git commit, row count and
-        note. Start here to find the ids.
+        Show every Stage 2b run: id, when, model, prompt version, git commit,
+        row count and note. Start here to find the ids.
 
     python compare_triage_runs.py --a 1 --b 2
         Compare run 1 (the baseline) with run 2 (the new one). Prints both runs'
@@ -30,7 +32,10 @@ Usage (from the repository root, with .venv active):
     python compare_triage_runs.py --a 1 --b 2 --database path/to/other.sqlite
         Read a different database file (default: config.DATABASE_PATH).
 
-A row is matched between runs by (`unitid`, `result_url`). "Changed" means one of
+A row is matched between runs by `search_result_id` and shown with its unitid
+and URL. `decision` is `keep` or `discard_<exclusion_reason>`, and
+`triage_status` is the decision's `status`. A run with no `finished_at` crashed
+or is still going, so it may hold only part of its rows: the report warns. "Changed" means one of
 the compared fields differs, where no value (NULL) and a value are different. Quote
 fields (`*_evidence_*`) are not compared: a reworded quote is rarely worth reading.
 A row can differ only in `triage_status` (for example `cache_miss` in a
@@ -58,7 +63,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from config import DATABASE_PATH
-from schema import TRIAGE_COMPARE_FIELDNAMES
+from schema import KEEP, TRIAGE_COMPARE_FIELDNAMES, discard_decision
 
 DEFAULT_LIMIT = 20
 
@@ -73,7 +78,8 @@ class Comparison:
     run_b: dict
     in_both: int = 0
     identical: int = 0
-    # Each is (unitid, result_url, {field: (value in a, value in b)}).
+    # Each is (unitid, result_url, {field: (value in a, value in b)}); the
+    # only_in lists hold (unitid, result_url).
     changed: list = field(default_factory=list)
     only_in_a: list = field(default_factory=list)
     only_in_b: list = field(default_factory=list)
@@ -94,28 +100,45 @@ def _rows(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> list[dict]:
     return [dict(zip(names, row)) for row in cursor.fetchall()]
 
 
+_RUN_QUERY = (
+    "SELECT r.*, (SELECT COUNT(*) FROM triage_decision d"
+    " WHERE d.run_id = r.run_id) AS result_rows FROM triage_run r"
+)
+
+
 def list_runs(conn: sqlite3.Connection) -> list[dict]:
-    """Every run, oldest first, with its number of result rows."""
-    return _rows(
-        conn,
-        "SELECT r.*, (SELECT COUNT(*) FROM llm_triage_result x"
-        " WHERE x.run_id = r.run_id) AS result_rows"
-        " FROM llm_triage_run r ORDER BY r.run_id",
-    )
+    """Every Stage 2b run, oldest first, with its number of decision rows."""
+    return _rows(conn, _RUN_QUERY + " ORDER BY r.run_id")
 
 
 def get_run(conn: sqlite3.Connection, run_id: int) -> dict:
-    runs = _rows(conn, "SELECT * FROM llm_triage_run WHERE run_id = ?", (run_id,))
+    runs = _rows(conn, _RUN_QUERY + " WHERE r.run_id = ?", (run_id,))
     if not runs:
-        raise RunNotFound(f"no run {run_id}; --list shows the runs")
+        raise RunNotFound(f"no Stage 2b run {run_id}; --list shows the runs")
     return runs[0]
 
 
 def _load_results(conn: sqlite3.Connection, run_id: int) -> dict:
+    """{search_result_id: row} with `decision` and `triage_status` added."""
     results = _rows(
-        conn, "SELECT * FROM llm_triage_result WHERE run_id = ?", (run_id,)
+        conn,
+        "SELECT d.*, sr.unitid, sr.result_url FROM triage_decision d"
+        " JOIN search_results sr ON sr.search_result_id = d.search_result_id"
+        " WHERE d.run_id = ?",
+        (run_id,),
     )
-    return {(r["unitid"], r["result_url"]): r for r in results}
+    for r in results:
+        r["decision"] = KEEP if r["kept"] else discard_decision(r["exclusion_reason"])
+        r["triage_status"] = r["status"]
+    return {r["search_result_id"]: r for r in results}
+
+
+def unfinished_runs(comparison: Comparison) -> list[int]:
+    """The compared runs with no `finished_at`: crashed or still going."""
+    return [
+        run["run_id"] for run in (comparison.run_a, comparison.run_b)
+        if run["finished_at"] is None
+    ]
 
 
 def compare_runs(
@@ -124,7 +147,7 @@ def compare_runs(
     b: int,
     fields: list[str] | None = None,
 ) -> Comparison:
-    """Match the two runs' rows on (unitid, result_url) and find what changed."""
+    """Match the two runs' rows on `search_result_id` and find what changed."""
     fields = list(fields or TRIAGE_COMPARE_FIELDNAMES)
     unknown = [f for f in fields if f not in TRIAGE_COMPARE_FIELDNAMES]
     if unknown:
@@ -134,8 +157,9 @@ def compare_runs(
     comparison = Comparison(run_a=get_run(conn, a), run_b=get_run(conn, b))
     rows_a, rows_b = _load_results(conn, a), _load_results(conn, b)
 
-    for key in sorted(rows_a.keys() | rows_b.keys()):
-        row_a, row_b = rows_a.get(key), rows_b.get(key)
+    for result_id in sorted(rows_a.keys() | rows_b.keys()):
+        row_a, row_b = rows_a.get(result_id), rows_b.get(result_id)
+        key = ((row_a or row_b)["unitid"], (row_a or row_b)["result_url"])
         if row_b is None:
             comparison.only_in_a.append(key)
         elif row_a is None:
@@ -174,14 +198,12 @@ def _run_line(run: dict) -> str:
 
 def format_runs(runs: list[dict]) -> str:
     if not runs:
-        return "no runs yet (run llm_triage.py first)"
+        return "no Stage 2b runs yet (run llm_triage.py first)"
     lines = ["Runs:"]
     for run in runs:
         lines.append(f"  {_run_line(run)}")
-        lines.append(
-            f"      {run['started_at']}  {run['result_rows']} rows  "
-            f"input {run['input_csv']}"
-        )
+        finished = "" if run["finished_at"] else "  (not finished)"
+        lines.append(f"      {run['started_at']}  {run['result_rows']} rows{finished}")
     return "\n".join(lines)
 
 
@@ -191,6 +213,11 @@ def format_report(comparison: Comparison, limit: int = DEFAULT_LIMIT) -> str:
     lines = ["Comparing", f"  a: {_run_line(c.run_a)}", f"  b: {_run_line(c.run_b)}"]
     if c.run_a["prompt_hash"] != c.run_b["prompt_hash"]:
         lines.append("  (the prompt or reply schema differs between the runs)")
+    for run_id in unfinished_runs(c):
+        lines.append(
+            f"  warning: run {run_id} has no finished_at (crashed or still going),"
+            " so it may be missing rows"
+        )
     lines += [
         "",
         f"Rows in both runs: {c.in_both}",
@@ -265,10 +292,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {error}", file=sys.stderr)
         return 1
     except sqlite3.OperationalError as error:
-        # A database from before run tracking has no run tables.
+        # A database from before migration 0005 has no triage_run view.
         print(
-            f"error: {error}. If the database predates run tracking, run "
-            "llm_triage.py once so it is upgraded.",
+            f"error: {error}. If the database is older than this code, run "
+            "llm_triage.py --cache-only once so it is upgraded.",
             file=sys.stderr,
         )
         return 1

@@ -10,12 +10,13 @@ from pathlib import Path
 import pytest
 
 import config
+import db
 import gemini_client_util
 import schema
 import triage_store
 
 ROOT = Path(__file__).parent.parent
-TABLES = {"llm_triage_prompt", "llm_triage_response", "llm_triage_result"}
+TABLES = {"llm_triage_prompt", "llm_triage_response", "triage_decision"}
 FIRST_MIGRATION = "0001_create_triage_tables.sql"
 
 
@@ -108,12 +109,19 @@ def test_response_columns_use_the_sdk_usage_metadata_names():
     } <= set(columns(conn, "llm_triage_response"))
 
 
-def test_result_columns_hold_every_triage_label():
+def test_decision_columns_are_exactly_what_save_decision_writes():
     conn = triage_store.connect(":memory:")
 
-    assert set(schema.TRIAGE_LABEL_FIELDNAMES) <= set(
-        columns(conn, "llm_triage_result")
-    )
+    assert columns(conn, "triage_decision") == triage_store.DECISION_COLUMNS
+    assert set(schema.TRIAGE_LABEL_FIELDNAMES) <= set(triage_store.DECISION_COLUMNS)
+
+
+def test_response_columns_are_exactly_what_put_response_writes():
+    conn = triage_store.connect(":memory:")
+
+    assert set(columns(conn, "llm_triage_response")) == {
+        *triage_store.RESPONSE_COLUMNS, "created_at"
+    }
 
 
 def test_a_response_needs_a_saved_prompt():
@@ -146,12 +154,12 @@ def test_a_later_migration_file_runs_once_and_keeps_existing_rows(
     conn.close()
     next_file = f"{latest_version() + 1:04d}_add_note.sql"
     (migrations_dir / next_file).write_text(
-        "ALTER TABLE llm_triage_result ADD COLUMN note TEXT;"
+        "ALTER TABLE triage_decision ADD COLUMN note TEXT;"
     )
 
     conn = triage_store.connect(path, str(migrations_dir))
 
-    assert "note" in columns(conn, "llm_triage_result")
+    assert "note" in columns(conn, "triage_decision")
     assert triage_store.schema_version(conn) == latest_version() + 1
     assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 1
     conn.close()
@@ -329,172 +337,155 @@ def test_a_saved_reply_is_on_disk_after_put_without_an_explicit_commit(tmp_path)
     assert triage_store.get_response(other, make_request(), 1) is not None
 
 
-# --- runs and results -----------------------------------------------------------------
+# --- decisions and the paying run -------------------------------------------------------
 
-RUN_ARGS = dict(
-    started_at="2026-10-25T12:00:00+00:00",
-    prompt_version="v0",
-    input_csv="filtered.csv",
-    cache_only=False,
-    git_commit="abc123",
-    git_dirty=False,
-    note=None,
-)
+NO_GIT = lambda: (None, None)  # noqa: E731
 
 
-def make_result(**overrides):
-    values = dict.fromkeys(schema.TRIAGE_RESULT_ROW_FIELDNAMES)
-    values.update(unitid="1", result_url="https://example.edu/a", decision="keep")
-    values.update(stage2a_decision="keep")
+def add_result(conn, search_result_id=1):
+    conn.execute("INSERT OR IGNORE INTO institutions (unitid, kept) VALUES (1, 1)")
+    conn.execute(
+        "INSERT INTO search_results (search_result_id, unitid, result_url)"
+        " VALUES (?, 1, ?)",
+        (search_result_id, f"https://example.edu/{search_result_id}"),
+    )
+    conn.commit()
+
+
+def read_table(conn, table):
+    return [dict(row) for row in conn.execute(f"SELECT * FROM {table}")]
+
+
+def decision(conn, run_id, **overrides):
+    values = dict(
+        run_id=run_id, search_result_id=1, input_hash=None, attempt=None,
+        labels=None, status=None, exclusion_reason=None,
+    )
+    values.update(overrides)
+    triage_store.save_decision(conn, **values)
+
+
+def labels(**overrides):
+    values = dict.fromkeys(schema.TRIAGE_LABEL_FIELDNAMES, "")
+    values.update(page_type="tabletop_club", institution="supported")
     values.update(overrides)
     return values
 
 
-def read_table(conn, table):
-    cursor = conn.execute(f"SELECT * FROM {table}")
-    names = [c[0] for c in cursor.description]
-    return [dict(zip(names, row)) for row in cursor.fetchall()]
-
-
-def save(conn, results, **overrides):
-    return triage_store.save_run(
-        conn, make_request(), results, **{**RUN_ARGS, **overrides}
-    )
-
-
-def test_result_and_run_fieldnames_are_exactly_the_table_columns():
+def test_put_response_stores_the_run_that_paid_for_the_reply():
     conn = triage_store.connect(":memory:")
+    run_id = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
 
-    assert schema.TRIAGE_RESULT_FIELDNAMES == columns(conn, "llm_triage_result")
-    assert schema.TRIAGE_RUN_FIELDNAMES == columns(conn, "llm_triage_run")
-    assert schema.TRIAGE_RESULT_FIELDNAMES == [
-        "run_id", *schema.TRIAGE_RESULT_ROW_FIELDNAMES
+    triage_store.put_response(conn, make_request(), 1, DETAILS, run_id=run_id)
+    triage_store.put_response(conn, make_request(model="m2"), 1, DETAILS)
+
+    assert [r["run_id"] for r in read_table(conn, "llm_triage_response")] == [
+        run_id, None
     ]
 
 
-def test_compare_fields_are_all_result_columns_and_skip_the_quotes():
-    assert set(schema.TRIAGE_COMPARE_FIELDNAMES) <= set(schema.TRIAGE_RESULT_FIELDNAMES)
+def test_a_later_run_does_not_take_over_a_saved_reply():
+    conn = triage_store.connect(":memory:")
+    first = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+    second = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+
+    triage_store.put_response(conn, make_request(), 1, DETAILS, run_id=first)
+    triage_store.put_response(conn, make_request(), 1, DETAILS, run_id=second)
+
+    assert [r["run_id"] for r in read_table(conn, "llm_triage_response")] == [first]
+
+
+def test_put_response_without_commit_is_rolled_back_with_the_callers_transaction():
+    conn = triage_store.connect(":memory:")
+
+    triage_store.put_response(conn, make_request(), 1, DETAILS, commit=False)
+    conn.rollback()
+
+    assert read_table(conn, "llm_triage_response") == []
+
+
+def test_save_decision_writes_labels_reply_link_and_kept():
+    conn = triage_store.connect(":memory:")
+    add_result(conn)
+    run_id = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+    triage_store.put_response(conn, make_request(), 2, DETAILS, run_id=run_id)
+    key = triage_store.input_hash(make_request())
+
+    decision(
+        conn, run_id, input_hash=key, attempt=2,
+        labels=labels(page_type="other"), exclusion_reason="wrong_page_type",
+    )
+
+    (row,) = read_table(conn, "triage_decision")
+    assert (row["run_id"], row["search_result_id"], row["input_hash"], row["attempt"]) == (
+        run_id, 1, key, 2
+    )
+    assert (row["page_type"], row["title_evidence_for_page_type"]) == ("other", "")
+    assert (row["status"], row["kept"], row["exclusion_reason"]) == (
+        None, 0, "wrong_page_type"
+    )
+
+
+def test_a_failed_decision_is_kept_with_null_labels():
+    conn = triage_store.connect(":memory:")
+    add_result(conn)
+    run_id = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+
+    decision(conn, run_id, input_hash="never-answered", status="api_error")
+
+    (row,) = read_table(conn, "triage_decision")
+    assert {row[f] for f in schema.TRIAGE_LABEL_FIELDNAMES} == {None}
+    assert (row["kept"], row["status"], row["attempt"]) == (1, "api_error", None)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"status": "timeout"}, {"exclusion_reason": "discard_wrong_page_type"}]
+)
+def test_save_decision_refuses_values_not_in_schema(bad):
+    conn = triage_store.connect(":memory:")
+    add_result(conn)
+    run_id = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+
+    with pytest.raises(ValueError):
+        decision(conn, run_id, **bad)
+
+    assert read_table(conn, "triage_decision") == []
+
+
+def test_a_decision_must_point_at_a_saved_reply_when_it_names_an_attempt():
+    conn = triage_store.connect(":memory:")
+    add_result(conn)
+    run_id = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+
+    with pytest.raises(sqlite3.IntegrityError):
+        decision(conn, run_id, input_hash="missing", attempt=1, labels=labels())
+
+
+def test_each_run_keeps_its_own_decision_for_a_result():
+    conn = triage_store.connect(":memory:")
+    add_result(conn)
+    first = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+    second = db.start_run(conn, "2b", {}, get_git_state=NO_GIT)
+
+    decision(conn, first, labels=labels())
+    decision(conn, second, status="cache_miss")
+
+    assert [(r["run_id"], r["status"]) for r in read_table(conn, "triage_decision")] == [
+        (first, None), (second, "cache_miss")
+    ]
+    with pytest.raises(sqlite3.IntegrityError):
+        decision(conn, first, labels=labels())
+
+
+def test_triage_status_and_reason_values_come_from_schema():
+    assert schema.TRIAGE_STATUSES == ("api_error", "invalid_output", "cache_miss")
+    assert schema.TRIAGE_EXCLUSION_REASONS == (
+        "wrong_institution", "wrong_page_type", "wrong_institution_and_wrong_page_type"
+    )
+
+
+def test_compare_fields_skip_the_quotes():
     assert not [f for f in schema.TRIAGE_COMPARE_FIELDNAMES if "evidence" in f]
-
-
-def test_save_run_records_the_run_settings_and_the_rows_under_its_id():
-    conn = triage_store.connect(":memory:")
-    request = make_request()
-    values = make_result(page_type="other", attempt=2, input_hash="h")
-
-    run_id = save(conn, [values], note="first try", git_dirty=True)
-
-    (run,) = read_table(conn, "llm_triage_run")
-    assert run["run_id"] == run_id
-    assert run["model"] == request["model"]
-    assert run["temperature"] == request["temperature"]
-    assert run["thinking_level"] == request["thinking_level"]
-    assert run["prompt_hash"] == triage_store.prompt_hash(request)
-    assert (run["prompt_version"], run["input_csv"]) == ("v0", "filtered.csv")
-    assert (run["started_at"], run["git_commit"]) == (
-        RUN_ARGS["started_at"], "abc123"
-    )
-    assert (run["git_dirty"], run["cache_only"], run["note"]) == (1, 0, "first try")
-    (result,) = read_table(conn, "llm_triage_result")
-    assert result == {"run_id": run_id, **values}
-
-
-def test_the_prompt_text_is_saved_with_the_run_so_the_run_row_can_point_at_it():
-    conn = triage_store.connect(":memory:")
-
-    save(conn, [make_result()])
-
-    (system_prompt,) = conn.execute(
-        "SELECT p.system_prompt FROM llm_triage_run r JOIN llm_triage_prompt p"
-        " USING (prompt_hash)"
-    ).fetchone()
-    assert system_prompt == gemini_client_util.system_prompt()
-
-
-def test_a_second_run_adds_rows_and_leaves_the_first_run_unchanged():
-    conn = triage_store.connect(":memory:")
-    first = save(conn, [make_result(decision="keep", page_type="tabletop_club")])
-    before = [r for r in read_table(conn, "llm_triage_result") if r["run_id"] == first]
-
-    second = save(
-        conn, [make_result(decision="discard_wrong_page_type", page_type="other")]
-    )
-
-    assert second != first
-    rows = read_table(conn, "llm_triage_result")
-    assert len(rows) == 2
-    assert [r for r in rows if r["run_id"] == first] == before
-    assert {r["run_id"]: r["decision"] for r in rows} == {
-        first: "keep", second: "discard_wrong_page_type"
-    }
-
-
-def test_the_same_rows_saved_twice_make_two_runs_not_a_replacement():
-    conn = triage_store.connect(":memory:")
-    results = [make_result(unitid="1"), make_result(unitid="2")]
-
-    save(conn, results)
-    save(conn, results)
-
-    assert len(read_table(conn, "llm_triage_run")) == 2
-    assert len(read_table(conn, "llm_triage_result")) == 4
-
-
-def test_run_ids_are_never_reused_after_a_run_is_deleted():
-    conn = triage_store.connect(":memory:")
-    first = save(conn, [make_result()])
-    conn.execute("DELETE FROM llm_triage_result WHERE run_id = ?", (first,))
-    conn.execute("DELETE FROM llm_triage_run WHERE run_id = ?", (first,))
-    conn.commit()
-
-    second = save(conn, [make_result()])
-
-    assert second > first
-
-
-def test_rows_for_other_units_and_urls_are_kept_in_one_run():
-    conn = triage_store.connect(":memory:")
-
-    save(
-        conn,
-        [
-            make_result(unitid="1"),
-            make_result(unitid="2"),
-            make_result(unitid="1", result_url="https://b"),
-        ],
-    )
-
-    assert len(read_table(conn, "llm_triage_result")) == 3
-
-
-def test_a_duplicate_unitid_and_url_in_one_run_is_refused_and_nothing_is_written():
-    conn = triage_store.connect(":memory:")
-
-    with pytest.raises(ValueError, match="two results"):
-        save(conn, [make_result(), make_result(decision="discard_pdf")])
-
-    assert read_table(conn, "llm_triage_run") == []
-    assert read_table(conn, "llm_triage_result") == []
-
-
-def test_a_failure_part_way_leaves_no_run_and_no_rows():
-    conn = triage_store.connect(":memory:")
-    broken = make_result(unitid="2")
-    del broken["decision"]  # raises after the run row has been inserted
-
-    with pytest.raises(KeyError):
-        save(conn, [make_result(unitid="1"), broken])
-
-    assert read_table(conn, "llm_triage_run") == []
-    assert read_table(conn, "llm_triage_result") == []
-
-
-def test_an_empty_run_is_still_recorded():
-    conn = triage_store.connect(":memory:")
-
-    run_id = save(conn, [])
-
-    assert [r["run_id"] for r in read_table(conn, "llm_triage_run")] == [run_id]
 
 
 def test_the_run_id_is_not_part_of_the_reply_cache_key():
@@ -506,7 +497,7 @@ def test_the_run_id_is_not_part_of_the_reply_cache_key():
     )
 
 
-def test_upgrading_a_version_1_database_keeps_replies_and_adds_the_run_tables(
+def test_upgrading_a_version_1_database_keeps_replies_and_ends_with_decisions(
     tmp_path, migrations_dir
 ):
     path = str(tmp_path / "database.sqlite")
@@ -524,5 +515,5 @@ def test_upgrading_a_version_1_database_keeps_replies_and_adds_the_run_tables(
 
     assert triage_store.schema_version(conn) == latest_version()
     assert conn.execute("SELECT COUNT(*) FROM llm_triage_response").fetchone()[0] == 1
-    assert "llm_triage_run" in table_names(conn)
-    assert columns(conn, "llm_triage_result")[0] == "run_id"
+    assert "triage_decision" in table_names(conn)
+    assert not {"llm_triage_run", "llm_triage_result"} & table_names(conn)

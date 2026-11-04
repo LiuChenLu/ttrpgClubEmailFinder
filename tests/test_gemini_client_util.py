@@ -147,19 +147,17 @@ def test_an_api_failure_keeps_the_row_through_triage_row():
 
     result = llm_triage.triage_row(
         {
-            "decision": "keep",
-            "college_name": "Example College",
-            "aliases": "",
-            "website": "https://example.edu",
+            "institution_name": "Example College",
+            "aliases": "[]",
+            "official_website": "https://example.edu",
             "result_title": "Tabletop Club",
             "result_url": "https://example.edu/clubs",
-            "search_query": "Example College gaming club",
         },
         label_result,
     )
 
-    assert result["decision"] == "keep"
-    assert result["triage_status"] == "api_error"
+    assert result["kept"] is True
+    assert result["status"] == "api_error"
 
 
 def test_passing_a_client_never_builds_the_shared_one(monkeypatch):

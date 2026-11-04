@@ -1,6 +1,6 @@
 # SQLite migration: one database instead of CSV handoffs
 
-**Status:** in-progress (P1, P2 done) **Implements in:** `db.py` and
+**Status:** in-progress (P1, P2, P3 done) **Implements in:** `db.py` and
 `normalize_text.py` (added in P1), `run_pipeline.py`, `migrations/0004`–`0007`;
 changes `config.py`, `schema.py`, `stage_cli.py`, `triage_store.py`,
 `fetch_candidates.py`, `rule_based_filtering.py`, `filter_candidates.py`,
@@ -33,7 +33,7 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
 
 - [x] P1 Foundation and Stage 0
 - [x] P2 Stage 1 and 2a on the database
-- [ ] P3 Stage 2b on the database
+- [x] P3 Stage 2b on the database
 - [ ] P4 Evals on a separate database
 - [ ] P5 Stage 3 and the Stage 4 pre-signal
 - [ ] P6 Run wrapper, debugging views, cleanup
@@ -316,10 +316,10 @@ ones)
 
 **Done when**
 
-- [ ] `python -m pytest -q` exits 0
-- [ ] `grep -rn "llm_triage_result\|llm_triage_run\|save_run" --include=*.py --exclude-dir=.venv --exclude-dir=tests .`
+- [x] `python -m pytest -q` exits 0
+- [x] `grep -rn "llm_triage_result\|llm_triage_run\|save_run" --include=*.py --exclude-dir=.venv --exclude-dir=tests .`
       prints nothing
-- [ ] `python -m pytest -q tests/test_llm_triage.py -k parity` passes
+- [x] `python -m pytest -q tests/test_llm_triage.py -k parity` passes
 
 ### P4 — Evals on a separate database
 
