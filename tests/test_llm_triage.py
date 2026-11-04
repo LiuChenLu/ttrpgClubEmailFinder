@@ -120,6 +120,22 @@ def test_build_triage_input_sends_only_name_aliases_title_url_and_domain_relatio
     }
 
 
+def test_request_hash_parity_for_the_fixture_row():
+    # Computed on the pre-SQLite code (dict-based `build_triage_input`). P3 turns
+    # the fixture into a table row but must keep this hash, or every saved reply
+    # stops matching. The hash covers the whole request (prompt, schema, model,
+    # settings), so a deliberate change to those fails here too: that means every
+    # saved reply would miss and cost quota to recreate. Don't just update the
+    # hash to get green.
+    request = gemini_client_util.build_request(
+        llm_triage.build_triage_input(make_row())
+    )
+
+    assert triage_store.input_hash(request) == (
+        "f3c8a81acb37914dc697250d9a0aa4127293179b619b09a30702ef39bbff62e4"
+    )
+
+
 def test_build_triage_input_handles_a_school_with_no_aliases():
     assert llm_triage.build_triage_input(make_row(aliases=""))["aliases"] == []
 
