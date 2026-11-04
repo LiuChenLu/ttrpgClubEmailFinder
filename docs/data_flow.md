@@ -255,3 +255,45 @@ and rules: [stage 2](stages/stage2_filter_candidates.md#llm-triage-2b).
   open).
 - `exclusion_reason`: `NULL` if kept, else one of
   `schema.TRIAGE_EXCLUSION_REASONS`, bare (`wrong_page_type`).
+
+#### `page_fetch`
+
+Stage 3's fact table: one row per fetch attempt, failures included. It costs
+credits or network time, so a `BEFORE DELETE` trigger refuses deletes. Stage 3
+looks up (`url`, `method`) here before each fetch and reuses a successful row.
+
+- `page_fetch_id`: primary key.
+- `run_id`: foreign key to `run`: the Stage 3 run that made the attempt.
+- `url`: the normalized URL fetched.
+- `method`: one of `schema.FETCH_METHODS`: `tavily_extract` or `playwright`.
+- `status`: one of `schema.FETCH_STATUSES`: `succeeded`, `succeeded_empty`,
+  `failed_per_url`, `failed_exception` or `no_response_entry`.
+- `content`: page text. `NULL` unless `succeeded`.
+- `raw_response`: the extract reply as JSON, untouched. `NULL` for `playwright`.
+- `error`: the failure text, else `NULL`.
+- `fetched_at`: UTC, set by SQLite.
+
+#### `rendered_search_result`
+
+Stage 3's output: one row per candidate it handled. No row means "not handled
+yet", which is how a rerun finds the work left. The view `search_result_content`
+joins it to the chosen text (`search` text stays in
+`search_results.result_raw_content`, never copied).
+
+- `search_result_id`: primary key. Foreign key to `search_results`.
+- `run_id`: foreign key to `run`: the Stage 3 run that wrote the row.
+- `content_source`: one of `schema.CONTENT_SOURCES`: `search`, `extract`,
+  `playwright` or `none`.
+- `page_fetch_id`: foreign key to `page_fetch`. Set only for `extract` and
+  `playwright`.
+
+#### `contact_signal`
+
+The Stage 4 regex pre-signal for the future LLM step: one row per candidate. A
+rerun replaces the rows in its scope.
+
+- `search_result_id`: primary key. Foreign key to `search_results`.
+- `run_id`: foreign key to `run`: the run that wrote the row.
+- `has_contact_signal`: 1 if an email or Discord invite was found, else 0.
+- `emails`: JSON list of email addresses found.
+- `discord_invites`: JSON list of Discord invite links found.

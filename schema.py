@@ -67,6 +67,21 @@ SEARCH_STATUSES = (SEARCH_STATUS_OK, SEARCH_STATUS_NO_RESULTS, SEARCH_STATUS_ERR
 # `search_results.raw_content_status`: the search-time page fetch outcome.
 RAW_CONTENT_STATUSES = ("succeeded", "empty", "missing")
 
+# `page_fetch.method`: how a page was fetched.
+FETCH_METHODS = ("tavily_extract", "playwright")
+
+# `page_fetch.status`: the outcome of one fetch attempt.
+FETCH_STATUSES = (
+    "succeeded",
+    "succeeded_empty",
+    "failed_per_url",
+    "failed_exception",
+    "no_response_entry",
+)
+
+# `rendered_search_result.content_source`: where the page text came from.
+CONTENT_SOURCES = ("search", "extract", "playwright", "none")
+
 
 # --- Stage 0: institutions.csv ------------------------------------------------
 

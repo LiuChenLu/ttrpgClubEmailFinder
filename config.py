@@ -117,6 +117,14 @@ EXTRACT_DEPTH = "advanced"
 EXTRACT_MAX_ATTEMPTS = 2
 EXTRACT_RETRY_SLEEP_S = 2
 
+# Tavily credits one extract call costs per URL (the plan's estimate, not a
+# measured price).
+EXTRACT_CREDITS_PER_URL = 1
+
+# Stage 3 refuses to start a run estimated above this many Tavily credits
+# unless the user passes --yes. The estimate is uncached URLs x credits per URL.
+MAX_UNCONFIRMED_EXTRACT_CREDITS = 100
+
 # Non-blank page text shorter than this on a .edu URL may be a JS stub, so it is
 # re-fetched with Playwright.
 SHORT_CONTENT_CHARS = 1000

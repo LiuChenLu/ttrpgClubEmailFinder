@@ -437,3 +437,106 @@ def test_migrating_from_version_3_keeps_every_reply_and_adds_the_search_tables(
     assert count_rows(new, "llm_triage_response") == 2
     assert count_rows(new, "search") == 0
     assert db.schema_version(new) == len(db.migration_files())
+
+
+STAGE3_TABLES = ("page_fetch", "rendered_search_result", "contact_signal")
+
+
+def add_stage3_rows(connection):
+    add_search_rows(connection)
+    connection.execute(
+        "INSERT INTO page_fetch (page_fetch_id, url, method, status, content)"
+        " VALUES (1, 'https://a.edu/x', 'tavily_extract', 'succeeded', 'page text')"
+    )
+    connection.commit()
+
+
+def test_migration_0006_creates_the_stage_3_tables_and_view(conn):
+    names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
+
+    assert set(STAGE3_TABLES) | {"search_result_content"} <= names
+
+
+def test_the_stage_3_tables_are_strict_with_no_checks_not_nulls_or_uniques():
+    path = next(p for p in db.migration_files() if "0006" in Path(p).name)
+    code = "\n".join(
+        line.split("--")[0] for line in Path(path).read_text().splitlines()
+    )
+
+    assert code.count("STRICT") == 3
+    for word in ("CHECK", "NOT NULL", "UNIQUE"):
+        assert word not in code.upper()
+
+
+def test_the_page_fetch_fact_table_refuses_deletes(conn):
+    add_stage3_rows(conn)
+
+    with pytest.raises(sqlite3.DatabaseError, match="costs money to recreate"):
+        conn.execute("DELETE FROM page_fetch")
+
+    assert count_rows(conn, "page_fetch") == 1
+
+
+def test_the_derived_stage_3_tables_can_be_replaced(conn):
+    add_stage3_rows(conn)
+    conn.execute(
+        "INSERT INTO rendered_search_result (search_result_id, content_source)"
+        " VALUES (1, 'search')"
+    )
+    conn.execute("INSERT INTO contact_signal (search_result_id) VALUES (1)")
+
+    conn.execute("DELETE FROM rendered_search_result")
+    conn.execute("DELETE FROM contact_signal")
+
+    assert count_rows(conn, "rendered_search_result") == 0
+    assert count_rows(conn, "contact_signal") == 0
+
+
+def test_search_result_content_picks_the_text_by_content_source(conn):
+    add_stage3_rows(conn)
+    conn.execute(
+        "UPDATE search_results SET result_raw_content = 'search text' WHERE search_result_id = 1"
+    )
+    for result_id in (2, 3, 4):
+        conn.execute(
+            "INSERT INTO search_results (search_result_id, unitid, result_url)"
+            " VALUES (?, 1, ?)",
+            (result_id, f"https://a.edu/{result_id}"),
+        )
+    conn.executemany(
+        "INSERT INTO rendered_search_result"
+        " (search_result_id, content_source, page_fetch_id) VALUES (?, ?, ?)",
+        [(1, "search", None), (2, "extract", 1), (3, "playwright", 1), (4, "none", None)],
+    )
+
+    rows = conn.execute(
+        "SELECT search_result_id, content FROM search_result_content ORDER BY 1"
+    )
+
+    assert [tuple(r) for r in rows] == [
+        (1, "search text"), (2, "page text"), (3, "page text"), (4, None),
+    ]
+
+
+def test_stage_3_values_come_from_schema():
+    assert schema.FETCH_METHODS == ("tavily_extract", "playwright")
+    assert schema.FETCH_STATUSES == (
+        "succeeded", "succeeded_empty", "failed_per_url", "failed_exception",
+        "no_response_entry",
+    )
+    assert schema.CONTENT_SOURCES == ("search", "extract", "playwright", "none")
+
+
+def test_migrating_from_version_5_keeps_every_reply_and_adds_the_stage_3_tables(
+    tmp_path,
+):
+    path = str(tmp_path / "database.sqlite")
+    old = db.connect(path, migrations_up_to(tmp_path, 5))
+    save_prompt_and_replies(old, attempts=(1, 2))
+    old.close()
+
+    new = db.connect(path)
+
+    assert count_rows(new, "llm_triage_response") == 2
+    assert count_rows(new, "page_fetch") == 0
+    assert db.schema_version(new) == len(db.migration_files())
