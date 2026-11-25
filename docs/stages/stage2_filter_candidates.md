@@ -4,6 +4,8 @@
 (2a) and `triage_decision` (2b) tables of `data/database.sqlite`, plus 2b's saved
 model replies; see [Saved model replies](#saved-model-replies). Stages 3 and 4
 read the view `candidate`: results kept by 2a and by their current 2b decision.
+The inspection view `llm_filtered` shows results from each institution's latest
+Stage 1 run with their latest scoped 2a and 2b decisions.
 
 `filter_candidates.py` runs 2a, then 2b, each as its own `run` row (options
 `--db --note --unitids --unitids-file --cache-only`). Without `--cache-only`, 2b
@@ -21,6 +23,13 @@ calls Gemini for every reply it hasn't saved. Each half can also be run alone:
   send_request=..., cache_only=...)` triages the in-scope `rule_kept` rows and
   adds one `triage_decision` row per result for the run. See
   [LLM triage (2b)](#llm-triage-2b).
+- **Inspection view and WAL:** Migration `0007` creates `llm_filtered`
+  automatically when the database is opened. It includes results attached to
+  actual searches in the latest scoped Stage 1 run; Stage 1 cache hits do not
+  create new search rows. After both 2a and 2b complete, `filter_candidates.py`
+  runs `PRAGMA wal_checkpoint(TRUNCATE)`. If SQLite reports the WAL busy, the
+  command warns and continues; if either filtering stage fails, it skips the
+  checkpoint.
 
 The full design is in
 [`specs/stage2b_llm_triage/`](../../specs/stage2b_llm_triage/spec.md).

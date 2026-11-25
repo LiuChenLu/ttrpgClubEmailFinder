@@ -83,6 +83,21 @@ def test_a_file_database_uses_wal_and_a_busy_timeout(tmp_path):
     connection.close()
 
 
+def test_checkpoint_wal_truncates_the_wal_file(tmp_path):
+    path = str(tmp_path / "database.sqlite")
+    connection = db.connect(path)
+    connection.execute("CREATE TABLE checkpoint_test (value TEXT)")
+    connection.execute("INSERT INTO checkpoint_test VALUES ('committed')")
+    connection.commit()
+
+    busy, log_frames, checkpointed_frames = db.checkpoint_wal(connection)
+
+    assert busy == 0
+    assert checkpointed_frames == log_frames
+    assert os.path.getsize(f"{path}-wal") == 0
+    connection.close()
+
+
 def test_the_real_migrations_create_the_phase_1_tables(conn):
     names = {
         r["name"]
@@ -455,6 +470,69 @@ def test_migration_0006_creates_the_stage_3_tables_and_view(conn):
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
 
     assert set(STAGE3_TABLES) | {"search_result_content"} <= names
+
+
+def test_migration_0007_view_shows_latest_search_and_filter_decisions(conn):
+    add_institution(conn)
+    conn.execute(
+        "UPDATE institutions SET institution_name = 'Example College' WHERE unitid = 1"
+    )
+    search_run = db.start_run(conn, "1", unitids=[1], get_git_state=NO_GIT)
+    search_id = conn.execute(
+        "INSERT INTO search (run_id, unitid, search_query, status)"
+        " VALUES (?, 1, 'club query', 'ok')",
+        (search_run,),
+    ).lastrowid
+    result_id = conn.execute(
+        "INSERT INTO search_results (unitid, first_search_id, result_url, result_title,"
+        " raw_content_status, result_raw_content)"
+        " VALUES (1, ?, 'https://example.edu/club', 'Game Club', 'succeeded', 'page')",
+        (search_id,),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO search_result_snippet VALUES (?, ?, 'club snippet')",
+        (result_id, search_id),
+    )
+    rule_run = db.start_run(conn, "2a", unitids=[1], get_git_state=NO_GIT)
+    conn.execute(
+        "INSERT INTO search_result_rule_decision (search_result_id, run_id, kept)"
+        " VALUES (?, ?, 1)",
+        (result_id, rule_run),
+    )
+    triage_run = db.start_run(conn, "2b", unitids=[1], get_git_state=NO_GIT)
+    conn.execute(
+        "INSERT INTO triage_decision (run_id, search_result_id, kept)"
+        " VALUES (?, ?, 1)",
+        (triage_run, result_id),
+    )
+
+    row = conn.execute("SELECT * FROM llm_filtered").fetchone()
+
+    assert (
+        row["unitid"],
+        row["search_run_id"],
+        row["rule_run_id"],
+        row["triage_run_id"],
+        row["decision"],
+        row["institution_name"],
+        row["result_url"],
+        row["result_title"],
+        row["raw_content_status"],
+        row["result_raw_content"],
+        row["result_snippet"],
+    ) == (
+        1,
+        search_run,
+        rule_run,
+        triage_run,
+        "keep",
+        "Example College",
+        "https://example.edu/club",
+        "Game Club",
+        "succeeded",
+        "page",
+        "club snippet",
+    )
 
 
 def test_the_stage_3_tables_are_strict_with_no_checks_not_nulls_or_uniques():

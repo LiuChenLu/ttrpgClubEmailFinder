@@ -25,7 +25,7 @@ Column lists are in
 | ----- | -------------------------------------------------------- | ------------------------------- | ---------------------------------------------------- |
 | 0     | `build_institution_dataset.py`                           | `institutions` table of `data/database.sqlite` | [stage0](stages/stage0_build_institution_dataset.md) |
 | 1     | `fetch_candidates.py`                                    | `search*` tables of `data/database.sqlite` | [stage1](stages/stage1_fetch_candidates.md)          |
-| 2     | `filter_candidates.py` (runs `rule_based_filtering.py`, 2a, then `llm_triage.py`, 2b) | `search_result_rule_decision` (2a); `triage_decision` and saved replies `llm_triage_*` (2b); view `candidate` | [stage2](stages/stage2_filter_candidates.md)         |
+| 2     | `filter_candidates.py` (runs `rule_based_filtering.py`, 2a, then `llm_triage.py`, 2b) | `search_result_rule_decision` (2a); `triage_decision` and saved replies `llm_triage_*` (2b); views `candidate`, `llm_filtered` | [stage2](stages/stage2_filter_candidates.md)         |
 | 3     | `render_candidates.py`                                   | `data/rendered_results.csv`     | [stage3](stages/stage3_render_candidates.md)         |
 | 4     | `extract_contact_info.py`                                | `data/ttrpg_clubs_contacts.csv` | [stage4](stages/stage4_extract_contact_info.md)      |
 

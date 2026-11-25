@@ -58,6 +58,14 @@ def schema_version(conn: sqlite3.Connection) -> int:
     return conn.execute("PRAGMA user_version").fetchone()[0]
 
 
+def checkpoint_wal(conn: sqlite3.Connection) -> tuple[int, int, int]:
+    """Checkpoint and truncate the WAL, returning its status and frame counts."""
+    busy, log_frames, checkpointed_frames = conn.execute(
+        "PRAGMA wal_checkpoint(TRUNCATE)"
+    ).fetchone()
+    return busy, log_frames, checkpointed_frames
+
+
 def _check_not_too_new(version: int, files: list[str], migrations_dir: str) -> None:
     if version > len(files):
         raise DatabaseTooNew(
