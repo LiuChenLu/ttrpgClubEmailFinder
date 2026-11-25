@@ -15,7 +15,7 @@ import os
 from dotenv import load_dotenv
 from tavily import TavilyClient
 
-load_dotenv()
+load_dotenv(override=True)
 
 
 @functools.cache
