@@ -34,6 +34,7 @@ meetup.com
 mensjournal.com
 msn.com
 nature.com
+niche.com
 nbcnews.com
 nerdculture.com
 google.com
@@ -53,6 +54,7 @@ pmc.ncbi.nlm.nih.gov
 pnas.org
 politico.com
 pubmed.ncbi.nlm.nih.gov
+quora.com
 reddit.com
 researchgate.com
 researchgate.net
@@ -67,6 +69,7 @@ springer.com
 ssrn.com
 substack.com
 tandfonline.com
+tavily.com
 the-sun.com
 theatlantic.com
 thedailybeast.com
