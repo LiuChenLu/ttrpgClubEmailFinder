@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 from collections import Counter
 from collections.abc import Sequence
@@ -34,6 +35,7 @@ from config import (
 )
 from schema import (
     REASON_EVENT,
+    REASON_DATE_IN_URL,
     REASON_NEWS,
     REASON_FORUM,
     REASON_WIKI,
@@ -45,6 +47,15 @@ from schema import (
 )
 from url_parsing_utils import extract_host
 
+DATE_IN_URL = re.compile(
+    r"(?<!\d)(?:"
+    r"20(?:[0-2]\d|30)(?P<sep>[/._-])(?:0[1-9]|1[0-2])"
+    r"(?:(?P=sep)(?:0[1-9]|[12]\d|3[01]))?"
+    r"|20(?:[0-2]\d|30)(?:0[1-9]|1[0-2])"
+    r"|(?:0[1-9]|1[0-2])[-/]20(?:[0-2]\d|30)"
+    r")(?!\d)"
+)
+
 # Ordered (reason, URL substrings) pairs. The first reason with a hit wins.
 URL_TERMS = (
     (
@@ -52,7 +63,7 @@ URL_TERMS = (
         ("news", "article", "dailydigest", "stories", "story", "journal", "podcast"),
     ),
     (REASON_FORUM, ("blog", "forum", "thread")),
-    (REASON_EVENT, ("rsvp", "event", "calendar", "2026")),
+    (REASON_EVENT, ("rsvp", "event", "calendar")),
     (REASON_WIKI, ("wiki",)),
     (REASON_STOREFRONTS, ("store", "shop", "market")),
 )
@@ -102,6 +113,8 @@ def url_filtering_reason(url: str) -> str | None:
         or labels[-1] not in ALLOWED_URL_TLDS
     ):
         return REASON_NOT_ALLOWED_TLD
+    if DATE_IN_URL.search(lowered_url):
+        return REASON_DATE_IN_URL
     return None
 
 

@@ -43,7 +43,28 @@ def test_find_keywords_uses_case_insensitive_literal_substrings(
         ("https://example.edu/files/guide.PDF?download=1", "pdf"),
         ("https://example.edu/NEWS/club", "news"),
         ("https://example.edu/calendar/club", "event"),
+        ("https://example.edu/calendar/2026/11", "event"),
         ("https://example.edu/shop/club", "storefronts"),
+        (
+            "https://www.sciencedaily.com/releases/2021/11/26/1126063326.htm",
+            schema.REASON_DATE_IN_URL,
+        ),
+        (
+            "https://www.sciencedaily.com/releases/2026/11/261126063326.htm",
+            schema.REASON_DATE_IN_URL,
+        ),
+        ("https://example.edu/2021-11", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/2021_11", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/2021.11", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/202111", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/11/2021", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/11-2021", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/2030/12", schema.REASON_DATE_IN_URL),
+        ("https://example.edu/2031/01", None),
+        ("https://example.edu/2026/13", None),
+        ("https://example.edu/1202611", None),
+        ("https://example.edu/2026/clubs", None),
+        ("https://example.xyz/2026/11", schema.REASON_NOT_ALLOWED_TLD),
         ("https://example.edu/clubs/tabletop", None),
         ("https://example.edu/not-a.pdf-page", None),
         ("https://amazon.ca", schema.REASON_NOT_ALLOWED_TLD),
@@ -126,6 +147,7 @@ def test_every_reason_the_rules_can_give_is_allowed():
     for reason in (reason for reason, _ in filtering.URL_TERMS):
         assert reason in schema.RULE_EXCLUSION_REASONS
     assert schema.REASON_NOT_ALLOWED_TLD in schema.RULE_EXCLUSION_REASONS
+    assert schema.REASON_DATE_IN_URL in schema.RULE_EXCLUSION_REASONS
 
 
 def test_run_stage_counts_tld_filtered_results(conn, keyword_lists):

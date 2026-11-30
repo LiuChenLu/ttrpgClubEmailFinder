@@ -55,6 +55,10 @@ A row is discarded for the first of these that matches, checked in this order:
      Subdomains are allowed when their final label is allowed. Existing URL
      rules above take precedence, so a URL matching one of them is counted
      under that reason instead.
+   - `date_in_url`: the full URL contains date-shaped text for years 2000–2030:
+     year-month with `/`, `-`, `_` or `.`, optionally followed by a day using
+     the same separator; compact `YYYYMM`; or month-first `MM/YYYY` and
+     `MM-YYYY`. Month and day ranges are checked, but calendar validity is not.
 2. **Keyword gate**, reason `snippets_has_no_club_or_ttrpg_keywords`:
    `result_title` + `result_snippet` contains no club keyword and no TTRPG
    keyword. Keywords come from `config/club_keywords.txt` and
@@ -74,11 +78,12 @@ audit trail. Column list: [`data_flow.md`](../data_flow.md).
 
 `exclusion_reason` is `NULL` when kept, else one of
 `schema.RULE_EXCLUSION_REASONS`, bare: `pdf`, `news`, `event`, `storefronts`,
-`not_allowed_tld`, `snippets_has_no_club_or_ttrpg_keywords` (there is no
-sentinel reason: the database has no sentinel rows). Add a new reason in
-`schema.py` only. The CLI tally reports discarded results by reason, including
-the number discarded by `not_allowed_tld`. The CSV form `discard_<reason>`
-(`schema.DISCARD_REASONS`) remains for the Stage 3 CSV until it moves.
+`not_allowed_tld`, `date_in_url`, `snippets_has_no_club_or_ttrpg_keywords`
+(there is no sentinel reason: the database has no sentinel rows). Add a new
+reason in `schema.py` only. The CLI tally reports discarded results by reason,
+including the number discarded by `not_allowed_tld`. The CSV form
+`discard_<reason>` (`schema.DISCARD_REASONS`) remains for the Stage 3 CSV until
+it moves.
 
 Stage 2 never reads `result_score`: the search engine's relevance score wasn't a
 reliable signal.
