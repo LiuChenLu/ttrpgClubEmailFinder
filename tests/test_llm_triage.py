@@ -284,7 +284,12 @@ def test_not_supported_with_one_passing_evidence_field_stays_not_supported():
             {"page_type": "other", "institution": "not_supported"},
             "wrong_institution_and_wrong_page_type",
         ),
-        ({"page_type": "unknown", "institution": "unknown"}, None),
+        ({"institution": "unknown"}, "unknown_institution"),
+        (
+            {"page_type": "other", "institution": "unknown"},
+            "unknown_institution_and_wrong_page_type",
+        ),
+        ({"page_type": "unknown", "institution": "supported"}, None),
         ({"page_type": "conglomerate"}, None),
     ],
 )
@@ -299,7 +304,7 @@ def test_every_drop_reason_is_a_listed_triage_discard_reason():
     reasons = {
         llm_triage.drop_reason(make_labels(page_type=p, institution=i))
         for p in ("other", "tabletop_club")
-        for i in ("not_supported", "supported")
+        for i in ("not_supported", "unknown", "supported")
     } - {None}
 
     assert reasons == set(schema.TRIAGE_EXCLUSION_REASONS)

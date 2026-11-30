@@ -34,6 +34,8 @@ from schema import (
     INSTITUTION_NOT_SUPPORTED,
     INSTITUTION_UNKNOWN,
     PAGE_TYPE_OTHER,
+    REASON_UNKNOWN_INSTITUTION,
+    REASON_UNKNOWN_INSTITUTION_AND_WRONG_PAGE_TYPE,
     REASON_WRONG_INSTITUTION,
     REASON_WRONG_INSTITUTION_AND_PAGE_TYPE,
     REASON_WRONG_PAGE_TYPE,
@@ -179,15 +181,20 @@ def check_evidence(labels: dict, triage_input: dict) -> dict:
 def drop_reason(labels: dict) -> str | None:
     """The Stage 2b reason to drop a row, or None to keep it.
 
-    Only `not_supported` and `other` drop; `unknown` keeps. Tune this on the
-    *_certainty and *_evidence_* fields.
+    `not_supported`, `unknown` institution labels and `other` page types drop.
+    Tune this on the *_certainty and *_evidence_* fields.
     """
     wrong_institution = labels["institution"] == INSTITUTION_NOT_SUPPORTED
+    unknown_institution = labels["institution"] == INSTITUTION_UNKNOWN
     wrong_page_type = labels["page_type"] == PAGE_TYPE_OTHER
     if wrong_institution and wrong_page_type:
         return REASON_WRONG_INSTITUTION_AND_PAGE_TYPE
+    if unknown_institution and wrong_page_type:
+        return REASON_UNKNOWN_INSTITUTION_AND_WRONG_PAGE_TYPE
     if wrong_institution:
         return REASON_WRONG_INSTITUTION
+    if unknown_institution:
+        return REASON_UNKNOWN_INSTITUTION
     if wrong_page_type:
         return REASON_WRONG_PAGE_TYPE
     return None

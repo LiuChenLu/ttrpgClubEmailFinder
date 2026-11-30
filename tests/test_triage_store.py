@@ -480,7 +480,11 @@ def test_each_run_keeps_its_own_decision_for_a_result():
 def test_triage_status_and_reason_values_come_from_schema():
     assert schema.TRIAGE_STATUSES == ("api_error", "invalid_output", "cache_miss")
     assert schema.TRIAGE_EXCLUSION_REASONS == (
-        "wrong_institution", "wrong_page_type", "wrong_institution_and_wrong_page_type"
+        "wrong_institution",
+        "wrong_page_type",
+        "wrong_institution_and_wrong_page_type",
+        "unknown_institution",
+        "unknown_institution_and_wrong_page_type",
     )
 
 

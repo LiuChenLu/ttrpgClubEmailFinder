@@ -76,8 +76,8 @@ are in the order the model returns them, evidence first.
 - `triage_model`: `config.TRIAGE_MODEL`, for rows sent to the model
 - `triage_prompt_version`: `config.TRIAGE_PROMPT_VERSION`, for rows sent to the model
 
-`decision` gains three values: `discard_wrong_institution`,
-`discard_wrong_page_type` and `discard_wrong_institution_and_wrong_page_type`
+`decision` gains values for discarding unsupported or unknown institutions,
+other page types, and combinations of those labels
 (`schema.TRIAGE_EXCLUSION_REASONS`).
 
 ## Stage 3: `rendered_results.csv`

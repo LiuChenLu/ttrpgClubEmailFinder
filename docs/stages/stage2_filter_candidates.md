@@ -153,10 +153,11 @@ that calls Gemini. Columns and decision values:
    to `&`, and sets its certainty to `probable`. `not_supported` with no passing
    evidence becomes `unknown`.
 3. **Post processing.** `drop_reason` gives `wrong_institution` (`institution`
-   is `not_supported`), `wrong_page_type` (`page_type` is `other`) or
-   `wrong_institution_and_wrong_page_type` (`schema.TRIAGE_EXCLUSION_REASONS`),
-   stored bare as `exclusion_reason` with `kept = 0`. Anything else keeps the
-   row, `unknown` included.
+   is `not_supported`), `unknown_institution` (`institution` is `unknown`),
+   `wrong_page_type` (`page_type` is `other`), or a combined reason when the
+   institution label and page type both trigger a drop
+   (`schema.TRIAGE_EXCLUSION_REASONS`), stored bare as `exclusion_reason` with
+   `kept = 0`. Other labels, including `page_type = unknown`, keep the row.
 4. **Failure handling.** Fails open. An exception from the client gives
    `status = api_error`. A response still invalid after `TRIAGE_MAX_ATTEMPTS`
    gives `invalid_output`. Either keeps the row with NULL labels.
