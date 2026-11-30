@@ -314,6 +314,23 @@ def test_cli_unitids_sample_runs_under_the_cap_without_yes(tmp_path, fake_tavily
     fc.main(["--db", path, "--unitids", "0,1,2"])
 
     assert fake_tavily.queries == ["College 0 club", "College 1 club", "College 2 club"]
+    connection = db.connect(path)
+    args = json.loads(connection.execute("SELECT args_json FROM run").fetchone()[0])
+    connection.close()
+    assert args["unitids_file"] is False
+
+
+def test_cli_records_when_a_unitids_file_was_used(tmp_path, fake_tavily):
+    path = _cli_db_with_institutions(tmp_path, 2)
+    unitids_file = tmp_path / "unitids.txt"
+    unitids_file.write_text("0\n1\n")
+
+    fc.main(["--db", path, "--unitids-file", str(unitids_file)])
+
+    connection = db.connect(path)
+    args = json.loads(connection.execute("SELECT args_json FROM run").fetchone()[0])
+    connection.close()
+    assert args["unitids_file"] is True
 
 
 def test_cli_a_failing_client_leaves_no_run_row(tmp_path, monkeypatch):

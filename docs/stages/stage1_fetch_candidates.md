@@ -28,7 +28,8 @@ call in flight.
 
 `status` is `error` if the call raised (`error` holds `str(exception)`),
 `no_results` if it returned no hit with a URL, else `ok`. There are no sentinel
-rows.
+rows. Each Stage 1 run records whether `--unitids-file` was supplied so the
+`llm_filtered` view can use that file's institution scope.
 
 ## Pitfalls to know before touching search/fetch logic
 

@@ -2,6 +2,8 @@
 -- No BEGIN/COMMIT and no PRAGMA user_version here: db.migrate wraps the file in
 -- one transaction together with the version bump.
 
+DROP VIEW IF EXISTS llm_filtered;
+
 CREATE VIEW llm_filtered AS
 WITH
 latest_stage1 AS (

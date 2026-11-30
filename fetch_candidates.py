@@ -300,7 +300,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         client = tavily()
         run_id = db.start_run(
             conn, "1",
-            {"refresh": args.refresh, "templates": list(templates)},
+            {
+                "refresh": args.refresh,
+                "templates": list(templates),
+                "unitids_file": args.unitids_file is not None,
+            },
             unitids=unitids, note=args.note,
         )
         counts = run_stage(

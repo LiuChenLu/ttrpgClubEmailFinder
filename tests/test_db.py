@@ -501,8 +501,13 @@ def test_migration_0007_view_shows_latest_search_and_filter_decisions(conn):
     )
     triage_run = db.start_run(conn, "2b", unitids=[1], get_git_state=NO_GIT)
     conn.execute(
-        "INSERT INTO triage_decision (run_id, search_result_id, kept)"
-        " VALUES (?, ?, 1)",
+        "INSERT INTO triage_decision (run_id, search_result_id,"
+        " title_evidence_for_page_type, url_evidence_for_page_type,"
+        " page_type, page_type_certainty, title_evidence_for_institution,"
+        " url_evidence_for_institution, institution, institution_certainty,"
+        " status, kept, exclusion_reason)"
+        " VALUES (?, ?, 'Game Club', '/club', 'tabletop_club', 'clear',"
+        " 'Example College', 'example.edu', 'supported', 'probable', NULL, 1, NULL)",
         (triage_run, result_id),
     )
 
@@ -520,6 +525,17 @@ def test_migration_0007_view_shows_latest_search_and_filter_decisions(conn):
         row["raw_content_status"],
         row["result_raw_content"],
         row["result_snippet"],
+        row["title_evidence_for_page_type"],
+        row["url_evidence_for_page_type"],
+        row["page_type"],
+        row["page_type_certainty"],
+        row["title_evidence_for_institution"],
+        row["url_evidence_for_institution"],
+        row["institution"],
+        row["institution_certainty"],
+        row["status"],
+        row["kept"],
+        row["exclusion_reason"],
     ) == (
         1,
         search_run,
@@ -532,7 +548,99 @@ def test_migration_0007_view_shows_latest_search_and_filter_decisions(conn):
         "succeeded",
         "page",
         "club snippet",
+        "Game Club",
+        "/club",
+        "tabletop_club",
+        "clear",
+        "Example College",
+        "example.edu",
+        "supported",
+        "probable",
+        None,
+        1,
+        None,
     )
+
+
+def add_inspection_result(connection, unitid, run_id):
+    search_id = connection.execute(
+        "INSERT INTO search (run_id, unitid, search_query, status)"
+        " VALUES (?, ?, 'query', 'ok')",
+        (run_id, unitid),
+    ).lastrowid
+    result_id = connection.execute(
+        "INSERT INTO search_results (unitid, first_search_id, result_url)"
+        " VALUES (?, ?, ?)",
+        (unitid, search_id, f"https://example.edu/{unitid}"),
+    ).lastrowid
+    connection.execute(
+        "INSERT INTO search_result_snippet VALUES (?, ?, ?)",
+        (result_id, search_id, f"snippet {unitid}"),
+    )
+
+
+def test_llm_filtered_uses_file_scope_and_includes_older_searches(conn):
+    for unitid in (1, 2, 3):
+        add_institution(conn, unitid)
+    earlier_run = db.start_run(conn, "1", get_git_state=NO_GIT)
+    for unitid in (1, 2, 3):
+        add_inspection_result(conn, unitid, earlier_run)
+
+    # This file-scoped run can be entirely served from cache and have no search
+    # rows of its own.
+    db.start_run(
+        conn, "1", {"unitids_file": True}, unitids=[1, 2], get_git_state=NO_GIT
+    )
+
+    rows = conn.execute(
+        "SELECT unitid, search_run_id, result_url, result_snippet"
+        " FROM llm_filtered ORDER BY unitid"
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (1, earlier_run, "https://example.edu/1", "snippet 1"),
+        (2, earlier_run, "https://example.edu/2", "snippet 2"),
+    ]
+
+
+def test_llm_filtered_defaults_to_all_kept_institutions_without_file_scope(conn):
+    for unitid in (1, 2, 3):
+        add_institution(conn, unitid)
+    conn.execute("UPDATE institutions SET kept = 0 WHERE unitid = 3")
+    earlier_run = db.start_run(conn, "1", get_git_state=NO_GIT)
+    for unitid in (1, 2, 3):
+        add_inspection_result(conn, unitid, earlier_run)
+
+    # Legacy runs and --unitids runs without --unitids-file use the default
+    # institution set rather than limiting the view to the run scope.
+    db.start_run(conn, "1", {}, unitids=[1], get_git_state=NO_GIT)
+
+    rows = conn.execute(
+        "SELECT unitid FROM llm_filtered ORDER BY unitid"
+    ).fetchall()
+    assert [row["unitid"] for row in rows] == [1, 2]
+
+
+def test_migration_0007_replaces_an_existing_view(tmp_path):
+    path = str(tmp_path / "database.sqlite")
+    old = db.connect(path, migrations_up_to(tmp_path, 6))
+    old.execute("CREATE VIEW llm_filtered AS SELECT 'stale' AS stale")
+    old.close()
+
+    updated = db.connect(path)
+
+    columns = [
+        row["name"] for row in updated.execute("PRAGMA table_info(llm_filtered)")
+    ]
+    assert columns == [
+        "unitid", "search_run_id", "rule_run_id", "triage_run_id", "decision",
+        "institution_name", "result_url", "result_title", "raw_content_status",
+        "result_raw_content", "result_snippet", "title_evidence_for_page_type",
+        "url_evidence_for_page_type", "page_type", "page_type_certainty",
+        "title_evidence_for_institution", "url_evidence_for_institution",
+        "institution", "institution_certainty", "status", "kept",
+        "exclusion_reason",
+    ]
+    updated.close()
 
 
 def test_the_stage_3_tables_are_strict_with_no_checks_not_nulls_or_uniques():
