@@ -21,6 +21,8 @@ fandom.com
 forbes.com
 foxnews.com
 groupfinder.com
+groupfinder.gg
+google.com
 huffpost.com
 ieee.org
 independent.co.uk
@@ -32,12 +34,12 @@ latimes.com
 linkedin.com
 meetup.com
 mensjournal.com
+medium.com
 msn.com
 nature.com
 niche.com
 nbcnews.com
 nerdculture.com
-google.com
 yahoo.com
 newsbreak.com
 newsmax.com
@@ -87,6 +89,7 @@ vaia.com
 variety.com
 washingtonpost.com
 wikipedia.org
+wikihow.com
 x.com
 yahoo.com
 yelp.com
