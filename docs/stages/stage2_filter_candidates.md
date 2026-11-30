@@ -191,7 +191,9 @@ replies and decisions; `db.py` opens the database and applies
   the result in flight, and a rerun calls Gemini only for the results left.
 - **`--cache-only`** never calls Gemini. A result with no saved reply is kept
   with NULL labels and `status = cache_miss`.
-- The run prints the decisions per reason and failure status, how many replies
+- The run prints the decisions per reason and failure status, plus
+  `unknown_institution_total`, the sum of `unknown_institution` and
+  `unknown_institution_and_wrong_page_type`. It also prints how many replies
   were saved and how many were new calls, and the total and cached-content token
   counts for new Gemini calls. Cached database replies are excluded; if Gemini
   omits total token usage, the output reports how many responses lack that count.

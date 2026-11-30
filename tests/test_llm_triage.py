@@ -1,5 +1,6 @@
 import argparse
 import json
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -752,6 +753,22 @@ def test_the_summary_prints_reply_and_token_usage(conn, capsys):
     second_output = capsys.readouterr().out
     assert "model replies: 1 saved, 0 new calls" in second_output
     assert "token usage (new calls): 0 total, 0 cached-content" in second_output
+
+
+def test_summary_reports_unknown_institution_total_including_combined_reason(capsys):
+    counts = Counter(
+        {
+            schema.REASON_UNKNOWN_INSTITUTION: 4,
+            schema.REASON_UNKNOWN_INSTITUTION_AND_WRONG_PAGE_TYPE: 105,
+        }
+    )
+
+    llm_triage.print_summary(23, counts)
+
+    output = capsys.readouterr().out
+    assert "  unknown_institution: 4\n" in output
+    assert "  unknown_institution_and_wrong_page_type: 105\n" in output
+    assert "  unknown_institution_total: 109\n" in output
 
 
 def test_a_version_4_database_with_replies_migrates_with_every_row_intact(tmp_path):

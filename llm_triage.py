@@ -401,6 +401,11 @@ def print_summary(run_id: int, counts: Counter) -> None:
     print(f"Stage 2b run {run_id}: kept {counts['kept']}. Dropped by reason:")
     for reason in TRIAGE_EXCLUSION_REASONS:
         print(f"  {reason}: {counts[reason]}")
+    unknown_institution_total = (
+        counts[REASON_UNKNOWN_INSTITUTION]
+        + counts[REASON_UNKNOWN_INSTITUTION_AND_WRONG_PAGE_TYPE]
+    )
+    print(f"  unknown_institution_total: {unknown_institution_total}")
     for status in TRIAGE_STATUSES:
         print(f"  triage failed, kept ({status}): {counts[status]}")
     print(f"  model replies: {counts['saved']} saved, {counts['called']} new calls")
