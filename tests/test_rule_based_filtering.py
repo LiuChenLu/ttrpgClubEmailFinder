@@ -46,10 +46,27 @@ def test_find_keywords_uses_case_insensitive_literal_substrings(
         ("https://example.edu/shop/club", "storefronts"),
         ("https://example.edu/clubs/tabletop", None),
         ("https://example.edu/not-a.pdf-page", None),
+        ("https://amazon.ca", schema.REASON_NOT_ALLOWED_TLD),
+        ("https://amazon.com", None),
+        ("https://clubs.example.school", None),
+        ("https://AMAZON.COM:443/clubs", None),
+        ("https://example.com.ca/clubs", schema.REASON_NOT_ALLOWED_TLD),
+        ("https://example.ca/path/example.com", schema.REASON_NOT_ALLOWED_TLD),
+        ("https://example.ca/news", "news"),
+        ("https://", schema.REASON_NOT_ALLOWED_TLD),
+        ("https://[invalid", schema.REASON_NOT_ALLOWED_TLD),
+        ("/clubs", schema.REASON_NOT_ALLOWED_TLD),
     ],
 )
 def test_url_filtering_reason(url, expected_reason):
     assert filtering.url_filtering_reason(url) == expected_reason
+
+
+@pytest.mark.parametrize(
+    "tld", ["com", "org", "edu", "us", "school", "education", "academy"]
+)
+def test_url_filtering_allows_each_configured_tld(tld):
+    assert filtering.url_filtering_reason(f"https://clubs.example.{tld}/") is None
 
 
 def test_keyword_hits_match_title_and_snippet_not_page_text(keyword_lists):
@@ -108,6 +125,20 @@ def test_every_reason_the_rules_can_give_is_allowed():
     assert schema.REASON_SENTINEL_ROW not in schema.RULE_EXCLUSION_REASONS
     for reason in (reason for reason, _ in filtering.URL_TERMS):
         assert reason in schema.RULE_EXCLUSION_REASONS
+    assert schema.REASON_NOT_ALLOWED_TLD in schema.RULE_EXCLUSION_REASONS
+
+
+def test_run_stage_counts_tld_filtered_results(conn, keyword_lists):
+    conn.execute(
+        "INSERT INTO search_results (search_result_id, unitid, first_search_id,"
+        " result_url, result_title) VALUES (6, 1, 1, ?, 'Tabletop club')",
+        ("https://amazon.ca",),
+    )
+
+    _, counts = run(conn, keyword_lists)
+
+    assert counts[schema.REASON_NOT_ALLOWED_TLD] == 1
+    assert decisions(conn)[6] == (0, schema.REASON_NOT_ALLOWED_TLD)
 
 
 # --- run_stage ------------------------------------------------------------------

@@ -140,6 +140,11 @@ PLAYWRIGHT_MAX_CONSECUTIVE_CRASHES = 3
 
 # --- gating ----------------------------------------------------------------
 
+# Result hostnames must use one of these top-level domains to pass Stage 2a.
+ALLOWED_URL_TLDS = frozenset(
+    {"com", "org", "edu", "us", "school", "education", "academy"}
+)
+
 # One phrase per line, matched case-insensitively as substrings. Kept as data
 # files so the lists can be edited without touching code.
 TTRPG_KEYWORDS_PATH = "./config/ttrpg_keywords.txt"

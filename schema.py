@@ -143,6 +143,7 @@ REASON_FORUM = "forum"
 REASON_EVENT = "event"
 REASON_WIKI = "wiki"
 REASON_STOREFRONTS = "storefronts"
+REASON_NOT_ALLOWED_TLD = "not_allowed_tld"
 REASON_NO_KEYWORDS = "snippets_has_no_club_or_ttrpg_keywords"
 REASON_SENTINEL_ROW = "sentinel_row"
 DISCARD_REASONS = (
@@ -152,6 +153,7 @@ DISCARD_REASONS = (
     REASON_WIKI,
     REASON_EVENT,
     REASON_STOREFRONTS,
+    REASON_NOT_ALLOWED_TLD,
     REASON_NO_KEYWORDS,
     REASON_SENTINEL_ROW,
 )

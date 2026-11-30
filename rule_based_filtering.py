@@ -2,7 +2,8 @@
 
 A result is kept if its title + snippet hit at least one club OR ttrpg
 keyword. That is the only keyword gate: the page text (result_raw_content) is
-never read. PDF results and low-relevance URL types are always discarded.
+never read. PDF results, low-relevance URL types and hosts with an unapproved
+top-level domain are always discarded.
 
 Matching is a case-insensitive substring test, not a regex: each line of a
 keyword file is a literal string, so regex syntax in one matches literally.
@@ -26,6 +27,7 @@ from urllib.parse import urlsplit
 import db
 import stage_cli
 from config import (
+    ALLOWED_URL_TLDS,
     CLUB_KEYWORDS_PATH,
     TTRPG_KEYWORDS_PATH,
     load_word_list,
@@ -36,10 +38,12 @@ from schema import (
     REASON_FORUM,
     REASON_WIKI,
     REASON_NO_KEYWORDS,
+    REASON_NOT_ALLOWED_TLD,
     REASON_PDF,
     REASON_STOREFRONTS,
     RULE_EXCLUSION_REASONS,
 )
+from url_parsing_utils import extract_host
 
 # Ordered (reason, URL substrings) pairs. The first reason with a hit wins.
 URL_TERMS = (
@@ -77,12 +81,27 @@ def find_keywords(text: str, keywords: list[str]) -> list[str]:
 def url_filtering_reason(url: str) -> str | None:
     """Return the first matching URL discard reason, if any."""
     lowered_url = url.lower()
-    if urlsplit(url).path.lower().endswith(".pdf"):
+    try:
+        path = urlsplit(url).path.lower()
+    except ValueError:
+        return REASON_NOT_ALLOWED_TLD
+    if path.endswith(".pdf"):
         return REASON_PDF
 
     for reason, terms in URL_TERMS:
         if any(term in lowered_url for term in terms):
             return reason
+
+    host = extract_host(url)
+    if host is None:
+        return REASON_NOT_ALLOWED_TLD
+    labels = host.split(".")
+    if (
+        len(labels) < 2
+        or not all(labels)
+        or labels[-1] not in ALLOWED_URL_TLDS
+    ):
+        return REASON_NOT_ALLOWED_TLD
     return None
 
 
