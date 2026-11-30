@@ -43,7 +43,10 @@ from schema import (
 
 # Ordered (reason, URL substrings) pairs. The first reason with a hit wins.
 URL_TERMS = (
-    (REASON_NEWS, ("news", "article", "dailydigest", "stories", "story", "journal")),
+    (
+        REASON_NEWS,
+        ("news", "article", "dailydigest", "stories", "story", "journal", "podcast"),
+    ),
     (REASON_FORUM, ("blog", "forum", "thread")),
     (REASON_EVENT, ("rsvp", "event", "calendar", "2026")),
     (REASON_WIKI, ("wiki",)),
@@ -83,7 +86,9 @@ def url_filtering_reason(url: str) -> str | None:
     return None
 
 
-def keyword_hits(row: dict, ttrpg_kw: list[str], club_kw: list[str]) -> tuple[list[str], list[str]]:
+def keyword_hits(
+    row: dict, ttrpg_kw: list[str], club_kw: list[str]
+) -> tuple[list[str], list[str]]:
     """(club keywords, ttrpg keywords) found in the result's title and snippet."""
     snippet = f"{row['result_title'] or ''} {row['result_snippet'] or ''}"
     return find_keywords(snippet, club_kw), find_keywords(snippet, ttrpg_kw)
@@ -103,7 +108,9 @@ def keyword_hits(row: dict, ttrpg_kw: list[str], club_kw: list[str]) -> tuple[li
 # need to detect them.
 
 
-def discard_reason(row: dict, club_found: list[str], ttrpg_found: list[str]) -> str | None:
+def discard_reason(
+    row: dict, club_found: list[str], ttrpg_found: list[str]
+) -> str | None:
     """The first matching reason from schema.RULE_EXCLUSION_REASONS, else None."""
     url_reason = url_filtering_reason(row["result_url"])
     if url_reason:
@@ -126,7 +133,9 @@ def apply_rules(row: dict, keyword_lists: KeywordLists) -> dict:
 _SCOPE_CHUNK = 500  # stay well under SQLite's bound-variable limit
 
 
-def _in_scope_rows(conn: sqlite3.Connection, unitids: Sequence[int] | None) -> list[sqlite3.Row]:
+def _in_scope_rows(
+    conn: sqlite3.Connection, unitids: Sequence[int] | None
+) -> list[sqlite3.Row]:
     query = (
         "SELECT sr.search_result_id, sr.result_url, sr.result_title,"
         " s.result_snippet FROM search_results sr"
@@ -137,7 +146,7 @@ def _in_scope_rows(conn: sqlite3.Connection, unitids: Sequence[int] | None) -> l
         return conn.execute(query + " ORDER BY sr.search_result_id").fetchall()
     rows: list[sqlite3.Row] = []
     for i in range(0, len(unitids), _SCOPE_CHUNK):
-        chunk = list(unitids[i:i + _SCOPE_CHUNK])
+        chunk = list(unitids[i : i + _SCOPE_CHUNK])
         marks = ",".join("?" * len(chunk))
         rows += conn.execute(
             f"{query} WHERE sr.unitid IN ({marks}) ORDER BY sr.search_result_id", chunk
@@ -165,12 +174,16 @@ def run_stage(
                 "exclusion_reason", result["exclusion_reason"], RULE_EXCLUSION_REASONS
             )
         counts[result["exclusion_reason"] or "kept"] += 1
-        decisions.append((
-            row["search_result_id"], run_id, result["kept"],
-            result["exclusion_reason"],
-            json.dumps(result["club_keywords_found"], ensure_ascii=False),
-            json.dumps(result["ttrpg_keywords_found"], ensure_ascii=False),
-        ))
+        decisions.append(
+            (
+                row["search_result_id"],
+                run_id,
+                result["kept"],
+                result["exclusion_reason"],
+                json.dumps(result["club_keywords_found"], ensure_ascii=False),
+                json.dumps(result["ttrpg_keywords_found"], ensure_ascii=False),
+            )
+        )
     with conn:
         # The primary key is the result, so this replaces earlier decisions.
         conn.executemany(
