@@ -241,6 +241,72 @@ def test_main_resolves_required_unitids_file(tmp_path, monkeypatch):
     assert captured == {"database_path": "test.sqlite", "unitids": [1]}
 
 
+def test_main_counts_pages_with_at_least_one_email(
+    tmp_path, monkeypatch, capsys
+):
+    unitids_file = tmp_path / "unitids.txt"
+    unitids_file.write_text("1\n", encoding="utf-8")
+    pages = [
+        extract_emails.PageContent(1, 1, "https://example.org/1", "one"),
+        extract_emails.PageContent(2, 1, "https://example.org/2", "none"),
+        extract_emails.PageContent(3, 1, "https://example.org/3", "two"),
+    ]
+    searched = []
+
+    monkeypatch.setattr(
+        extract_emails, "load_page_contents", lambda *_: pages
+    )
+
+    def email_search(content):
+        searched.append(content)
+        return {
+            "one": ["first@clubs.edu", "second@clubs.edu"],
+            "none": [],
+            "two": ["last@clubs.edu"],
+        }[content]
+
+    monkeypatch.setattr(extract_emails, "email_string_search", email_search)
+
+    extract_emails.main(["--unitids-file", str(unitids_file)])
+
+    assert searched == ["one", "none", "two"]
+    assert capsys.readouterr().out == (
+        "Loaded 3 kept page contents; 2 contain at least one email."
+        "\n"
+        "First 10 emails found:\n"
+        "- first@clubs.edu (https://example.org/1)\n"
+        "- second@clubs.edu (https://example.org/1)\n"
+        "- last@clubs.edu (https://example.org/3)\n"
+        "Email persistence is not implemented yet.\n"
+    )
+
+
+def test_main_prints_no_more_than_ten_emails(tmp_path, monkeypatch, capsys):
+    unitids_file = tmp_path / "unitids.txt"
+    unitids_file.write_text("1\n", encoding="utf-8")
+    page = extract_emails.PageContent(
+        1, 1, "https://example.org/1", "many addresses"
+    )
+    emails = [f"member{index}@clubs.edu" for index in range(12)]
+
+    monkeypatch.setattr(
+        extract_emails, "load_page_contents", lambda *_: [page]
+    )
+    monkeypatch.setattr(
+        extract_emails, "email_string_search", lambda _: emails
+    )
+
+    extract_emails.main(["--unitids-file", str(unitids_file)])
+
+    output = capsys.readouterr().out
+    email_lines = [
+        line for line in output.splitlines() if line.startswith("- ")
+    ]
+    assert len(email_lines) == 10
+    assert email_lines[0] == "- member0@clubs.edu (https://example.org/1)"
+    assert email_lines[-1] == "- member9@clubs.edu (https://example.org/1)"
+
+
 def test_connection_closes_after_loading(tmp_path, monkeypatch):
     path = tmp_path / "database.sqlite"
     conn = create_database(path)

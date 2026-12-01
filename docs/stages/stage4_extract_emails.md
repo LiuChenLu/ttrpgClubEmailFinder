@@ -6,8 +6,9 @@ recent result-bearing Stage 1 run per requested unitid.
 **Output:** an in-memory list of `PageContent` values. The
 [`email_string_search.py`](../../email_string_search.py) helper module extracts
 candidate addresses from one text string without writing to the database. The
-CLI currently loads page content but does not run extraction or persist email
-results.
+CLI runs the helper once per loaded page and reports how many pages contain at
+least one address. It also prints up to 10 found addresses with their source
+URLs for debugging; email results are not persisted.
 
 Run it with `--db` and the required `--unitids-file` option:
 
@@ -37,3 +38,9 @@ source order, deduplicated case-insensitively while preserving the first
 spelling. Structural validation rejects malformed candidates, placeholders,
 URL userinfo, SSH remotes, and common image-file suffixes; percent escapes are
 decoded across the scratch copy only.
+
+The CLI's page count is the number of loaded pages for which
+`email_string_search` returns a non-empty list. It does not count individual
+addresses. The diagnostic list contains at most the first 10 matches across
+pages in page order, with source URLs; an address found on multiple pages may
+appear more than once.

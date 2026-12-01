@@ -10,6 +10,7 @@ from pathlib import Path
 
 import stage_cli
 from config import DATABASE_PATH
+from email_string_search import email_string_search
 
 _SCOPE_CHUNK = 500
 
@@ -27,9 +28,7 @@ def _connect_read_only(database_path: str) -> sqlite3.Connection:
     return sqlite3.connect(uri, uri=True)
 
 
-def _result_rows(
-    conn: sqlite3.Connection, unitids: Sequence[int]
-) -> list[sqlite3.Row]:
+def _result_rows(conn: sqlite3.Connection, unitids: Sequence[int]) -> list[sqlite3.Row]:
     rows: list[sqlite3.Row] = []
     for offset in range(0, len(unitids), _SCOPE_CHUNK):
         chunk = list(unitids[offset : offset + _SCOPE_CHUNK])
@@ -98,9 +97,7 @@ def _result_rows(
     return rows
 
 
-def load_page_contents(
-    database_path: str, unitids: Sequence[int]
-) -> list[PageContent]:
+def load_page_contents(database_path: str, unitids: Sequence[int]) -> list[PageContent]:
     """Load current kept results from each unitid's latest result-bearing Stage 1 run.
 
     Result associations come from each result's first search and later saved
@@ -117,9 +114,7 @@ def load_page_contents(
         conn.row_factory = sqlite3.Row
         known = {
             row["unitid"]
-            for row in conn.execute(
-                "SELECT unitid FROM institutions"
-            ).fetchall()
+            for row in conn.execute("SELECT unitid FROM institutions").fetchall()
         }
         unknown = [unitid for unitid in unitids if unitid not in known]
         if unknown:
@@ -148,9 +143,7 @@ def load_page_contents(
             if content is None:
                 continue
             if not isinstance(content, str):
-                raise TypeError(
-                    f"search result {result_id} content is not text"
-                )
+                raise TypeError(f"search result {result_id} content is not text")
             if not content.strip():
                 continue
             pages.append(
@@ -188,10 +181,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error(str(e))
 
     pages = load_page_contents(args.database_path, unitids or [])
+    pages_with_emails = 0
+    for page in pages:
+        page_emails = email_string_search(page.content)
+        if page_emails:
+            pages_with_emails += 1
+
     print(
-        f"Loaded {len(pages)} kept page contents. "
-        "Email extraction and persistence are not implemented yet."
+        f"Loaded {len(pages)} kept page contents; "
+        f"{pages_with_emails} contain at least one email."
     )
+    print("Email persistence is not implemented yet.")
 
 
 if __name__ == "__main__":
