@@ -42,7 +42,9 @@ def add_search_result(conn, run_id, unitid, result_id, content, *, snippet=True)
         )
 
 
-def add_decisions(conn, result_id, rule_kept=1, triage_kept=1):
+def add_decisions(
+    conn, result_id, rule_kept=1, triage_kept=1, institution_certainty=None
+):
     rule_run = add_run(conn, "2a")
     conn.execute(
         "INSERT INTO search_result_rule_decision"
@@ -53,8 +55,15 @@ def add_decisions(conn, result_id, rule_kept=1, triage_kept=1):
         triage_run = add_run(conn, "2b")
         conn.execute(
             "INSERT INTO triage_decision"
-            " (run_id, search_result_id, page_type, kept) VALUES (?, ?, ?, ?)",
-            (triage_run, result_id, "tabletop_club", triage_kept),
+            " (run_id, search_result_id, page_type, kept, institution_certainty)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (
+                triage_run,
+                result_id,
+                "tabletop_club",
+                triage_kept,
+                institution_certainty,
+            ),
         )
 
 
@@ -128,6 +137,26 @@ def test_loads_results_across_unitid_query_chunks(tmp_path):
         (1, 10, "First chunk."),
         (501, 11, "Second chunk."),
     ]
+
+
+def test_loads_institution_name_aliases_and_triage_certainty(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    conn.execute(
+        "UPDATE institutions SET aliases = '[\"College One\", \"C1\"]'"
+        " WHERE unitid = 1"
+    )
+    run_id = add_run(conn, "1", [1])
+    add_search_result(conn, run_id, 1, 10, "College One club contact.")
+    add_decisions(conn, 10, institution_certainty="probable")
+    conn.commit()
+    conn.close()
+
+    [page] = extract_emails.load_page_contents(str(path), [1])
+
+    assert page.institution_name == "College One"
+    assert page.aliases == ("College One", "C1")
+    assert page.institution_certainty == "probable"
 
 
 def test_loads_result_without_a_snippet_link(tmp_path):
@@ -273,12 +302,93 @@ def test_main_counts_pages_with_at_least_one_email(
     assert capsys.readouterr().out == (
         "Loaded 3 kept page contents; 2 contain at least one email."
         "\n"
+        "Pages labeled probable with email but not matching the institution "
+        "name or aliases: 0.\n"
         "First 10 emails found:\n"
         "- first@clubs.edu (https://example.org/1)\n"
         "- second@clubs.edu (https://example.org/1)\n"
         "- last@clubs.edu (https://example.org/3)\n"
         "Email persistence is not implemented yet.\n"
     )
+
+
+def test_main_checks_only_email_pages_triaged_probable(
+    tmp_path, monkeypatch, capsys
+):
+    unitids_file = tmp_path / "unitids.txt"
+    unitids_file.write_text("1\n", encoding="utf-8")
+    pages = [
+        extract_emails.PageContent(
+            1,
+            1,
+            "https://example.org/1",
+            "probable-no-match",
+            "College One",
+            ("C1",),
+            "probable",
+        ),
+        extract_emails.PageContent(
+            2,
+            1,
+            "https://example.org/2",
+            "probable-no-email",
+            "College One",
+            ("C1",),
+            "probable",
+        ),
+        extract_emails.PageContent(
+            3,
+            1,
+            "https://example.org/3",
+            "probable-match College Two",
+            "College Two",
+            (),
+            "probable",
+        ),
+        extract_emails.PageContent(
+            4,
+            1,
+            "https://example.org/4",
+            "clear-certainty",
+            "College One",
+            ("C1",),
+            "clear",
+        ),
+    ]
+    monkeypatch.setattr(
+        extract_emails, "load_page_contents", lambda *_: pages
+    )
+    monkeypatch.setattr(
+        extract_emails,
+        "email_string_search",
+        lambda content: (
+            ["club@example.edu"]
+            if content != "probable-no-email"
+            else []
+        ),
+    )
+    checked = []
+    matcher = extract_emails.check_page_content_for_institution_match
+
+    def track_match(content, *, institution_name, aliases):
+        checked.append(content)
+        return matcher(
+            content,
+            institution_name=institution_name,
+            aliases=aliases,
+        )
+
+    monkeypatch.setattr(
+        extract_emails, "check_page_content_for_institution_match", track_match
+    )
+
+    extract_emails.main(["--unitids-file", str(unitids_file)])
+
+    assert checked == ["probable-no-match", "probable-match College Two"]
+    assert (
+        "Pages labeled probable with email but not matching the institution "
+        "name or aliases: 1."
+    ) in capsys.readouterr().out
 
 
 def test_main_prints_no_more_than_ten_emails(tmp_path, monkeypatch, capsys):

@@ -198,6 +198,7 @@ TRIAGE_COMPARE_FIELDNAMES = [
 ]
 
 PAGE_TYPE_OTHER = "other"
+INSTITUTION_SUPPORTED = "supported"
 INSTITUTION_NOT_SUPPORTED = "not_supported"
 INSTITUTION_UNKNOWN = "unknown"
 CERTAINTY_PROBABLE = "probable"
@@ -205,7 +206,11 @@ CERTAINTY_PROBABLE = "probable"
 TRIAGE_ENUM_VALUES = {
     "page_type": ("tabletop_club", "conglomerate", PAGE_TYPE_OTHER, "unknown"),
     "page_type_certainty": ("clear", CERTAINTY_PROBABLE),
-    "institution": ("supported", INSTITUTION_NOT_SUPPORTED, INSTITUTION_UNKNOWN),
+    "institution": (
+        INSTITUTION_SUPPORTED,
+        INSTITUTION_NOT_SUPPORTED,
+        INSTITUTION_UNKNOWN,
+    ),
     "institution_certainty": ("clear", CERTAINTY_PROBABLE),
 }
 

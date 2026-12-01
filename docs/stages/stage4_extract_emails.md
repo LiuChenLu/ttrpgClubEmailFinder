@@ -1,7 +1,8 @@
 # Stage 4 - `extract_emails.py`
 
 **Input:** page content from kept search results associated with the most
-recent result-bearing Stage 1 run per requested unitid.
+recent result-bearing Stage 1 run per requested unitid, with institution names,
+aliases, and current Stage 2b institution certainty.
 
 **Output:** an in-memory list of `PageContent` values. The
 [`email_string_search.py`](../../email_string_search.py) helper module extracts
@@ -44,3 +45,10 @@ The CLI's page count is the number of loaded pages for which
 addresses. The diagnostic list contains at most the first 10 matches across
 pages in page order, with source URLs; an address found on multiple pages may
 appear more than once.
+
+For pages with at least one extracted email and current institution certainty
+`probable`, Stage 4 calls
+[`check_page_content_for_institution_match.py`](../../check_page_content_for_institution_match.py)
+against the page text and that unitid's institution name and aliases. The CLI
+reports how many of those pages did not contain a matching name or alias;
+pages without usable institution terms are not counted as mismatches.
