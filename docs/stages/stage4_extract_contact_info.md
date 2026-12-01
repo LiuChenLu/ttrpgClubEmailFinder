@@ -4,6 +4,10 @@
 
 **Output:** `data/ttrpg_clubs_contacts.csv`
 
+Stage 3 now stores rendered content in the database and no longer writes this
+input CSV. Stage 4 is still the legacy CSV implementation, so it must be
+migrated before the database pipeline can continue to contact extraction.
+
 This stage is implemented as offline text processing, with no network calls. It
 preserves every Stage 3 row and appends contact-signal fields. It does not
 classify school attribution, identify club names, or split directory pages into
@@ -23,10 +27,6 @@ Stage 3, so they are not in this stage's input.
    or login wall — route it to manual review, don't discard it. (The code only
    sets `has_contact_signal` for it; no review queue exists.) Discarding it
    silently loses real clubs, not just noise.
-2. **Page text format varies by source.** `result_raw_content` is markdown
-   (Tavily) or plain text (Playwright), per `content_source`. Playwright text
-   omits link hrefs, so a `mailto:` address or Discord invite behind link text
-   is invisible on those rows; don't rely on markdown link syntax.
 
 Output columns are in [`data_flow.md`](../data_flow.md).
 

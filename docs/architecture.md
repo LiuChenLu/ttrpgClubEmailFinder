@@ -12,11 +12,10 @@ club.
 
 ## Pipeline
 
-Each stage is a separate script run. Stages 0, 1, 2a and 2b read and write
-tables of `data/database.sqlite` (options `--db`, `--note`, and for 1, 2a and 2b
-`--unitids` and `--unitids-file`); Stages 3 and 4 still hand off CSVs in `data/`
-(gitignored) with `--input` and `--output`, and have no producer for them until
-they move. The rest follow
+Each stage is a separate script run. Stages 0, 1, 2a, 2b and 3 read and write
+tables of `data/database.sqlite` (options `--db`, `--note`, and `--unitids` /
+`--unitids-file`); Stage 4 still reads and writes CSVs in `data/` (gitignored)
+and has no producer for its input until it moves. The rest follow
 ([`specs/backlog/sqlite_migration.md`](../specs/backlog/sqlite_migration.md)).
 Column lists are in
 [`schema.py`](../schema.py) and described in [data_flow.md](data_flow.md).
@@ -26,12 +25,12 @@ Column lists are in
 | 0     | `build_institution_dataset.py`                           | `institutions` table of `data/database.sqlite` | [stage0](stages/stage0_build_institution_dataset.md) |
 | 1     | `fetch_candidates.py`                                    | `search*` tables of `data/database.sqlite` | [stage1](stages/stage1_fetch_candidates.md)          |
 | 2     | `filter_candidates.py` (runs `rule_based_filtering.py`, 2a, then `llm_triage.py`, 2b) | `search_result_rule_decision` (2a); `triage_decision` and saved replies `llm_triage_*` (2b); views `candidate`, `llm_filtered` | [stage2](stages/stage2_filter_candidates.md)         |
-| 3     | `render_candidates.py`                                   | `data/rendered_results.csv`     | [stage3](stages/stage3_render_candidates.md)         |
+| 3     | `render_candidates.py`                                   | `page_fetch`, `rendered_search_result` tables; `search_result_content` view | [stage3](stages/stage3_render_candidates.md) |
 | 4     | `extract_contact_info.py`                                | `data/ttrpg_clubs_contacts.csv` | [stage4](stages/stage4_extract_contact_info.md)      |
 
-Only Stage 2b calls an LLM (Gemini, labels from URL and title), and Stage 3
-still reads a 2a-shaped CSV that nothing writes yet instead of the `candidate`
-view. Not implemented (see `specs/`): club identification, school
+Only Stage 2b calls an LLM (Gemini, labels from URL and title). Stage 4 still
+expects the legacy Stage 3 CSV, so the database pipeline does not yet reach
+contact extraction. Not implemented (see `specs/`): club identification, school
 attribution, directory-page splitting, URL deduplication across campuses,
 checkpoint/resume (except that Stage 1 skips saved searches and Stage 2b reuses
 its saved model replies, so a crashed run costs nothing for them).
@@ -43,7 +42,7 @@ its saved model replies, so a crashed run costs nothing for them).
 | A constant, path or threshold                     | `config.py`                                                          |
 | A word list or query template                     | `config/*.txt` (only files the code reads)                           |
 | A column list, decision value or discard reason   | `schema.py`                                                          |
-| The `--input` / `--output` options (CSV stages), `--db`, `--note`, `--unitids`, `--unitids-file` and `resolve_scope` | `stage_cli.py`                                  |
+| The `--input` / `--output` options (CSV stage), `--db`, `--note`, `--unitids`, `--unitids-file` and `resolve_scope` | `stage_cli.py`                                  |
 | Tavily client, `.env` loading                     | `tavily_client_util.py`                                              |
 | The Stage 2b LLM call, prompt and examples        | `gemini_client_util.py`, `config/triage_prompt.md`, `config/llm_triage_examples.jsonl` |
 | Opening the SQLite database (`config.DATABASE_PATH`), migrations, backups, `run` rows, `check_value`, `git_state` | `db.py`; the schema is the numbered `migrations/*.sql` files |
@@ -68,7 +67,7 @@ Each is explained in the stage doc that owns it:
   vendor platforms: [stage 1](stages/stage1_fetch_candidates.md).
 - Directory pages are kept, not split; multi-campus systems vary:
   [stage 2](stages/stage2_filter_candidates.md).
-- JS-heavy pages come back blank or stubbed, and Playwright text has no hrefs:
+- Blank search text may not contain enough detail for contact extraction:
   [stage 3](stages/stage3_render_candidates.md).
 - Contact signals rank email > Discord invite > bare "contact us" wording:
   [stage 4](stages/stage4_extract_contact_info.md).

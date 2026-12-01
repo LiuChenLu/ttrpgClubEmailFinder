@@ -1,166 +1,90 @@
-# Stage 3 — `render_candidates.py`
+# Stage 3 - `render_candidates.py`
 
-**Input:** `data/filtered_candidates.csv` (Stage 2)
+**Input:** the `candidate` view in `data/database.sqlite`
 
-**Output:** `data/rendered_results.csv`
+**Output:** `page_fetch` and `rendered_search_result`; final text is exposed by
+the `search_result_content` view.
 
-Re-fetches page content for Stage 2 keep decisions when Stage 1 left it blank or
-suspiciously short.
+Re-fetches blank candidate text with Tavily `extract`. Existing non-blank
+search text is retained. Successful extracts are cached by URL and can satisfy
+candidates across institutions.
 
-- Blank pages are attempted first with Tavily `extract`, then with Playwright.
-- Short pages from `.edu` URLs (see [The `.edu` rule](#the-edu-rule)) are
-  refetched with Playwright only.
+`--unitids` and `--unitids-file` use the shared scope parser. With either
+option, Stage 3 renders unhandled current candidates for those institutions.
+With no scope, it selects kept candidates from the latest completed Stage 2b
+run. `--all` selects all unhandled current candidates and cannot be combined
+with a unitid scope. A row already in `rendered_search_result` is skipped.
 
-Every input row is written to the output (row count unchanged). Discard rows
-(any `decision` other than exactly `keep`, e.g. `discard_pdf`) pass through
-without Tavily or Playwright calls. All other input columns pass through
-unchanged, including `decision`, except the two Stage 2 keyword-hit debug
-columns (`schema.KEYWORD_FIELDNAMES`), which `output_fieldnames()` drops.
+The stage records a Stage 3 `run` and commits each handled result. If it stops
+mid-run, rerunning the same scope picks up candidates without a
+`rendered_search_result` row. `page_fetch` keeps every extract attempt,
+including failures. Successful extracts are reused on later runs.
 
-## Why this stage exists
+Before creating a run or making network calls, the CLI estimates uncached
+Tavily extracts from one captured candidate snapshot. Above
+`MAX_UNCONFIRMED_EXTRACT_CREDITS`, it refuses unless `--yes` is passed.
 
-JS-heavy club platforms such as Anthology Engage often return blank or
-script-stub content from Tavily; for example, UConn and Skidmore return an empty
-result_raw_content. Not every page hosted by Engage fails (MIT's directory page
-renders fine), so the triggers below look at content, not vendor.
+Options: `--db`, `--note`, `--unitids`, `--unitids-file`, `--all`, and `--yes`.
 
 ## Row handling
 
-Here is how the input rows are handled:
+1. **Selection:** the `candidate` view already limits rows to the current
+   Stage 2 keep set. The default further limits it to rows in the latest
+   completed 2b run; explicit unitids select all matching candidates; `--all`
+   removes that run/scope restriction. Already-rendered results are skipped.
+2. **Existing text:** non-blank `result_raw_content` remains the final text.
+   The row is persisted with `content_source = 'search'` and no fetch ID.
+3. **Blank text:** Tavily `extract` runs with `EXTRACT_DEPTH = "advanced"` for
+   up to `EXTRACT_MAX_ATTEMPTS` attempts. Only `failed_per_url`,
+   `failed_exception`, and `no_response_entry` are retried.
+   `succeeded_empty` means the page itself was empty and is final.
+4. **Final source:** successful text is `extract`; a blank result is `none`.
+   The original search text and raw search status remain on `search_results`.
 
-1. **Discard decisions** pass through without rendering; `extract_status`,
-   `render_status` and `content_source` stay blank.
-2. **Sentinel rows** (`search_row_format_util.is_sentinel`) are discarded by
-   Stage 2 and pass through with those render fields blank.
-3. **Blank `result_raw_content` on kept rows:** Tavily `extract` with
-   `EXTRACT_DEPTH = "advanced"`, up to `EXTRACT_MAX_ATTEMPTS` attempts. Only
-   failures are retried (`failed_per_url`, `failed_exception`,
-   `no_response_entry`); `succeeded_empty` means the page itself is empty and is
-   final.
-   - Its main job is covering transient failures. `advanced` is used because
-     these rows already failed once at search time, so the cheap tier is the
-     least likely to work on them; it is spent on blank rows only.
-   - **Unverified:** whether `advanced` renders JS-heavy pages better than the
-     search-time fetch. Tavily documents `search_depth` and `extract_depth` as
-     separate controls on separate endpoints, so don't assume the search call
-     and `extract` behave alike. To find out, run `extract` once with `basic`
-     and once with `advanced` on a few known-blank URLs (UConn, Skidmore) and
-     compare the lengths.
-4. **Playwright runs** on a kept row if, after step 3, either:
-   - `result_raw_content` is still blank, or
-   - `raw_content_length` is under `SHORT_CONTENT_CHARS` defined in `config.py`
-     and the `result_url` is a `.edu`.
+## Cache and persistence
 
-   Short but non-blank rows skip `extract` and go straight to Playwright. A row
-   that `extract` rescued but that is still short on a `.edu` URL also goes to
-   Playwright.
+`page_fetch` stores every extract attempt. `_CachedExtractor` checks for the
+latest successful or empty extract by `(url, tavily_extract)` before calling
+Tavily. Retries are persisted individually and each candidate's final
+`rendered_search_result` row commits independently.
 
-5. All other kept rows are unchanged.
+If a run stops, rerunning the scope processes candidates without a rendered row.
+The cache lookup does not include campus or institution settings.
 
-Extract and Playwright failures are recorded on the real row, never as
-sentinels.
+## Stored values
 
-## The `.edu` rule
+Allowed `page_fetch.method`, `page_fetch.status`, and
+`rendered_search_result.content_source` values are listed in
+[`data_flow.md`](../data_flow.md).
 
-`result_url`, stripped, matches the regex `\.edu(?=$|[./?:#])`
-(case-insensitive) anywhere in the string. So `.edu` must end the URL or be
-followed by `.`, `/`, `?`, `:` or `#`. This is deliberately not a hostname
-check: the URL may lack a scheme.
-
-| Matches                                | Doesn't match                         |
-| -------------------------------------- | ------------------------------------- |
-| `https://www.uconn.edu`                | `https://www.educause.org/`           |
-| `uconntact.uconn.edu/organization/...` | `https://www.education.com/x`         |
-| `HTTPS://WWW.UCONN.EDU/clubs`          | `https://x.edu-prog.org/`             |
-| `https://x.edu:8080/a`                 | `https://skidmore.campuslabs.com/...` |
-
-Known false positives, accepted because each only costs one unneeded Playwright
-run: `.edu.cn` / `.edu.au` hosts, and `.edu` inside a path or query string
-(`reddit.com/r/uconn.edu/`).
-
-## Playwright Failure Behaviours
-
-- Headless Chromium is launched before the output file is opened and before any
-  API call when at least one row is kept. A missing install therefore aborts
-  without truncating a previous output or spending credits. An all-discard file
-  skips browser startup.
-- **Per-URL failure.** A timeout or any other Playwright error sets
-  `render_status` to `failed_per_url` and keeps the existing content.
-- **Browser death.** If a Playwright call fails and the browser is no longer
-  connected, Chromium is relaunched before the next URL. The URL that was in
-  flight is recorded as `failed_per_url` and is not retried.
-- **Aborts.** `RenderAbort` is raised, with a `playwright install chromium`
-  hint, when the browser can't be launched at startup, when a relaunch fails, or
-  when it dies `PLAYWRIGHT_MAX_CONSECUTIVE_CRASHES` times in a row. The cap
-  exists because a systemic problem (out of memory, a broken install) would
-  otherwise silently mark every remaining row `failed_per_url`. A Playwright
-  call that ends with the browser still alive, whether it succeeded or hit an
-  ordinary timeout, resets the count. Rows already written stay flushed.
-
-## Status values
-
-Columns and value lists are in [`data_flow.md`](../data_flow.md). Semantics
-that the list can't carry:
-
-- `extract_status` is the last attempt's result.
-- `render_status`: `not_needed` includes rows `extract` rescued. `succeeded`
-  means Playwright returned non-empty text; `content_source` shows whether it
-  replaced the old content. `failed_per_url` covers a raise (including the
-  timeout) and empty text.
-- `raw_content_status` keeps the search-time result.
+The database may contain older Playwright fact rows created by earlier builds.
+Those historical rows are not deleted or rewritten. New Stage 3 runs do not
+create or consume them.
 
 ## Accepted tradeoffs
 
-- In Playwright, these are the tradeoffs:
-  - Long stub pages are not detected.
-  - The 1000-character threshold for what counts as "short"is arbitrary.
-  - The `.edu` rule has the false positives listed above.
-  - Short stub pages on non-`.edu` hosts, including some vendor-hosted pages,
-    are not detected; only blank content triggers Playwright there.
-  - A `networkidle` timeout discards whatever had already rendered. Pages that
-    poll forever fail even though their text is on screen.
-  - There is no URL cache across colleges. Multi-campus system pages that
-    surface under several colleges are re-fetched, and re-rendered, each time.
-  - Playwright text replaces existing non-empty content only if it is longer;
-    see [known_bugs.md](../known_bugs.md) for why the comparison is unsound.
-  - Playwright does not check the HTTP status. A 403 or 404 page with body text
-    counts as `succeeded` and can fill a blank row.
-- `extract_once` turns every exception into `failed_exception`, so a missing
-  `TAVILY_API_KEY` degrades every blank row silently (two attempts and a sleep
-  each) instead of aborting. A fail-fast check at startup would match the eager
-  browser launch.
+- A missing `TAVILY_API_KEY` is detected before the Stage 3 run is recorded when
+  uncached extracts are needed.
+- Cost estimates count one credit per unique uncached URL. Retries can spend up
+  to `EXTRACT_MAX_ATTEMPTS` calls per URL, so the estimate is not a hard
+  maximum.
+- Extract success is cached across institutions because the key is URL and
+  method. It does not vary by campus or institution.
 
 ## Code specifics
 
 - Tunable constants are in the render section of `config.py`.
-- `render_row(row, renderer, extract=...)` holds the per-row logic and takes its
-  renderer and extract function as arguments, so it can be tested without a
-  network or a browser. `PlaywrightRenderer` owns the browser lifecycle and
-  accepts a `playwright_factory` for the same reason.
-- Each row is written and flushed as it is processed, so a run that aborts or
-  crashes leaves a salvageable partial file.
-- Tests are in `test_render_candidates.py`. They are hermetic by default. The
-  `test_real_*` tests drive a real Chromium against a local web server and skip
-  themselves if it can't launch; the two that kill the browser process need
-  Linux and `pkill`.
+- `render_row(row, extract=...)` holds the per-row blank-text rule and accepts
+  an extract function for offline tests.
+- `_CachedExtractor` owns extract cache lookup, retries, call counts, and fetch
+  persistence.
+- `run_stage()` uses one candidate snapshot, commits each final row, and passes
+  the exact cache fetch ID for successful extracts.
+- Tests are in `test_render_candidates.py` and need no network or API key.
 
 ## Open gaps
 
-- Cost: `extract` (`advanced`) credits are spent only on kept blank rows, at
-  most 2 attempts each. Playwright is the slow step, so measure the trigger rate
-  (kept blank rows plus kept short `.edu` rows) on a sample before a full run.
-- Low priority: measure the Playwright miss rate for stubs. Sample non-`.edu`
-  rows under `SHORT_CONTENT_CHARS` and read a few.
-- `result_raw_content` is written in full, so the CSV gets huge on a full run.
-  Sharding it by college is an option.
-- Playwright fetched results are stored as plain body text, not markdown, so
-  hrefs behind link text (`mailto:`, Discord invites) are absent. This is a
-  problem for any future step that needs those links (such as the LLM extraction
-  in `specs/llm_contact_extraction.md`) and should be fixed before that step is
-  built.
-- No checkpoint/resume for mid-run failures. After an abort the partial output
-  looks like a complete file.
-- Playwright is untuned: concurrency (currently sequential), the 30 s timeout,
-  and the wait strategy. `networkidle` can time out on pages that keep polling,
-  which counts as a failure. Catching that timeout and still taking `inner_text`
-  is a cheap candidate fix.
+- Tavily `extract` may not recover JS-heavy pages; short or stubbed non-empty
+  text is not re-rendered and is retained as search text.
+- Each completed candidate commits independently. A rerun skips completed rows.
+- Cost estimates do not model retry calls or Tavily's measured credit rate.

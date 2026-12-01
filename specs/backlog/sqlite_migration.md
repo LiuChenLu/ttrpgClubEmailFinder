@@ -363,14 +363,14 @@ labels it; the scorer reads its decisions.
 
 **Purpose:** Stage 3 fetches missing page text for candidates and the regex
 pre-signal runs over the result, both from tables. **Depends on:** P3 — needs
-the `candidate` view. **Necessity:** required. **If skipped:** nothing consumes
-candidates, so the pipeline cannot reach contact extraction. **Current state:**
-`render_candidates.main` reads the 2a CSV and writes `rendered_results.csv`;
-`extract_contact_info.main` reads that CSV; `tests/test_pipeline_contract.py`
-chains the two over a fixture CSV. **Target state:** migration 0006 applied;
-`render_candidates.run_stage` and `extract_contact_info.run_stage` exist; every
-fetch attempt is a `page_fetch` row; a rerun skips results that have a
-`rendered_search_result` row.
+the `candidate` view. **Necessity:** required. **Progress at HEAD:** Stage 3
+reads the `candidate` view and persists fetches and rendered results; Stage 4
+still reads the legacy CSV and remains to be migrated. Its default selects the
+latest completed Stage 2b run, while `--unitids` / `--unitids-file` select
+current candidates for those institutions and `--all` selects all current
+candidates. **Remaining target:** `extract_contact_info.run_stage` scans
+`search_result_content` plus snippets and replaces in-scope `contact_signal`
+rows.
 
 **Changes** (DDL and rules: schema file, 0006 and "Stage behaviour")
 
@@ -379,29 +379,28 @@ fetch attempt is a `page_fetch` row; a rerun skips results that have a
 | add    | `migrations/0006_create_stage3_tables.sql` | `page_fetch`, `rendered_search_result`, `contact_signal`; view `search_result_content`; `page_fetch_no_delete` trigger                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | modify | `schema.py`                                | add `FETCH_METHODS`, `FETCH_STATUSES`, `CONTENT_SOURCES`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | modify | `config.py`                                | add `EXTRACT_CREDITS_PER_URL = 1` and `MAX_UNCONFIRMED_EXTRACT_CREDITS`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| modify | `render_candidates.py`                     | keep `PlaywrightRenderer`, `extract_once`, the `.edu` and short-text rules and the content-source choice; replace the CSV `main`, `output_fieldnames`, `check_input_columns`, `sanitize_for_csv` (use `normalize_text`) and `is_sentinel` with `run_stage(conn, *, run_id, unitids, renderer, extract, refresh=False)` that reads in-scope `candidate` rows, looks up `page_fetch` by `(url, method)` before each fetch, and commits each result's fetch rows and `rendered_search_result` row together; `estimate_extract_credits(conn, unitids)`; CLI with the database options and `--yes`, refusing above the cap |
+| modify | `render_candidates.py`                     | **Landed:** database-backed `run_stage`, candidate-view selection, successful-fetch cache by `(url, method)`, per-candidate rendered rows, and database CLI with latest-run / unitid / `--all` selection and `--yes` cost guard |
 | modify | `extract_contact_info.py`                  | `run_stage(conn, *, run_id, unitids)` scans `search_result_content` plus snippets and replaces in-scope `contact_signal` rows; regexes unchanged; CSV `main` and the `search_row_format_util` import (kept only for its csv size limit) removed                                                                                                                                                                                                                                                                                                                                                                       |
 | modify | docs                                       | `data_flow.md`: three tables; Stage 3 and 4 docs; `architecture.md`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 **Tests**
 
 - Run: `python -m pytest -q` — all pass
-- Add: `tests/test_pipeline_chain.py` — fake Tavily search, fake 2b
-  `send_request`, fake renderer through Stages 1 to 4 on `:memory:`; asserts
-  rows per table and the `candidate` and `search_result_content` views
-- Modify: `tests/test_render_candidates.py` (database rows; extract hit makes no
-  call; a crash mid-run then a rerun repeats no fetch; a failed attempt is
-  stored and retried; `content_source` cases `search`, `extract`, `playwright`,
-  `none`), `tests/test_extract_contact_info.py` (table rows)
-- Delete: `tests/test_pipeline_contract.py` — its CSV chain is replaced
+- Landed: `tests/test_render_candidates.py` covers database selection, fetch
+  persistence and reuse, retries, Playwright content, and the CLI flags.
+- Remaining: `tests/test_pipeline_chain.py` and database-backed
+  `tests/test_extract_contact_info.py` after Stage 4 moves.
+- Landed: `tests/test_pipeline_contract.py` was removed because Stage 3 no
+  longer emits the CSV that it chained into Stage 4.
 
 **Done when**
 
 - [ ] `python -m pytest -q` exits 0
-- [ ] `grep -n "csv" render_candidates.py extract_contact_info.py` prints
+- [x] `grep -n "csv" render_candidates.py` prints nothing
+- [x] `grep -n "sanitize_for_csv\|is_sentinel" render_candidates.py` prints
       nothing
-- [ ] `grep -n "sanitize_for_csv\|is_sentinel" render_candidates.py` prints
-      nothing
+- [ ] `extract_contact_info.py` reads `search_result_content` and writes
+      `contact_signal` rows
 
 ### P6 — Run wrapper, debugging views, cleanup
 

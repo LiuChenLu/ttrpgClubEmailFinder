@@ -82,8 +82,7 @@ audit trail. Column list: [`data_flow.md`](../data_flow.md).
 (there is no sentinel reason: the database has no sentinel rows). Add a new
 reason in `schema.py` only. The CLI tally reports discarded results by reason,
 including the number discarded by `not_allowed_tld`. The CSV form
-`discard_<reason>` (`schema.DISCARD_REASONS`) remains for the Stage 3 CSV until
-it moves.
+`discard_<reason>` (`schema.DISCARD_REASONS`) remains for legacy CSV inputs.
 
 Stage 2 never reads `result_score`: the search engine's relevance score wasn't a
 reliable signal.
@@ -315,8 +314,9 @@ replies already paid for are reused. Rerunning it changes nothing. An
 - `TRIAGE_MODEL`, `TRIAGE_THINKING_LEVEL`, the prompt (`v0`) and the five
   few-shot examples are a first guess and haven't been evaluated. No eval
   exists.
-- Stage 3 doesn't read the `candidate` view yet; it still reads a 2a-shaped CSV
-  that nothing writes.
+- Stage 4 still reads a legacy CSV, so the database pipeline does not yet reach
+  contact extraction. See [Stage 3](stage3_render_candidates.md) and
+  [Stage 4](stage4_extract_contact_info.md).
 - Nothing prunes old runs: each run adds one `triage_decision` row per in-scope
   result. Never delete from `llm_triage_response`; those replies cost API calls.
 - `compare_triage_runs.py` skips the evidence quotes.

@@ -7,7 +7,6 @@ dependencies = [
     "pandas",
     "python-dotenv",
     "tavily-python",
-    "playwright",
     "google-genai",
 ]
 

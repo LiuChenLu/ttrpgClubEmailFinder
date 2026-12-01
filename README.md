@@ -2,26 +2,26 @@
 
 A pipeline that finds contact info (email, Discord) for tabletop-RPG and gaming
 clubs at US colleges. It starts from the IPEDS institution list, searches for
-club pages with Tavily, filters the results, re-fetches JavaScript-heavy pages
-with Playwright, and extracts contact signals into a CSV.
+club pages with Tavily, filters the results, extracts blank page text with
+Tavily, and prepares contact signals for CSV extraction.
 
-**Current state:** the pipeline runs end to end and writes one row per search
-result with contact signals. It does not yet identify individual clubs, check
-which school a page belongs to, or use an LLM. Those are planned; see
+**Current state:** Stages 0 through 3 use the database. Stage 4 still expects
+the legacy rendered CSV, so the current scripts do not run end to end. The
+pipeline writes one row per search result; it does not yet identify individual
+clubs or reliably check which school a page belongs to. See
 [`specs/`](specs/README.md).
 
 ## Running it
 
-Each stage is a script that reads the previous stage's CSV and writes its own
-under `data/` (gitignored). The stage table is in
+Each stage is a script. Stages 0 through 3 use `data/database.sqlite`; the
+stage table is in
 [`docs/architecture.md`](docs/architecture.md).
 
 ```bash
 python build_institution_dataset.py
 python fetch_candidates.py --unitids 129020   # Stage 1, a cheap sample
 python filter_candidates.py --unitids 129020 --cache-only  # Stage 2a, then 2b
-python render_candidates.py
-python extract_contact_info.py
+python render_candidates.py --unitids 129020  # Stage 3
 ```
 
 Stage 2b saves every Gemini reply and each run's decisions in
@@ -31,15 +31,17 @@ runs with `python compare_triage_runs.py --list` (usage is in the script's
 docstring; details in
 [`docs/stages/stage2_filter_candidates.md`](docs/stages/stage2_filter_candidates.md)).
 
-Stages 0, 1, 2a and 2b read and write `data/database.sqlite`
-(`--db` to use another file). Stages 3 and 4 still take `--input` and
-`--output`; they move to the database in later phases of
-[`specs/backlog/sqlite_migration.md`](specs/backlog/sqlite_migration.md), and
-until then nothing produces the CSVs they read. Stage 1 searches every kept
-institution unless `--unitids` or `--unitids-file` limits it, and skips searches
-already saved. A full run is `python fetch_candidates.py --yes`; it spends
-Tavily credits, so check
+Stages 0, 1, 2a, 2b and 3 read and write `data/database.sqlite` (`--db` to use
+another file). Stage 3 takes `--unitids` / `--unitids-file` to select
+institutions, defaults to the latest completed Stage 2b run, and accepts
+`--all` to process every unrendered current candidate. Stage 4 still takes
+`--input` and `--output`; it must be migrated before it can consume Stage 3's
+database output.
+Stage 1 searches every kept institution unless `--unitids` or `--unitids-file`
+limits it, and skips searches already saved. Full runs can spend Tavily credits;
+check
 [`docs/stages/stage1_fetch_candidates.md`](docs/stages/stage1_fetch_candidates.md)
+and [`docs/stages/stage3_render_candidates.md`](docs/stages/stage3_render_candidates.md)
 first.
 
 ## Setup
@@ -48,7 +50,6 @@ first.
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
-playwright install chromium
 ```
 
 - Create a `.env` file in the repository root with `TAVILY_API_KEY=...`

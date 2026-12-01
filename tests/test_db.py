@@ -705,12 +705,12 @@ def test_search_result_content_picks_the_text_by_content_source(conn):
 
 
 def test_stage_3_values_come_from_schema():
-    assert schema.FETCH_METHODS == ("tavily_extract", "playwright")
+    assert schema.FETCH_METHODS == ("tavily_extract",)
     assert schema.FETCH_STATUSES == (
         "succeeded", "succeeded_empty", "failed_per_url", "failed_exception",
         "no_response_entry",
     )
-    assert schema.CONTENT_SOURCES == ("search", "extract", "playwright", "none")
+    assert schema.CONTENT_SOURCES == ("search", "extract", "none")
 
 
 def test_migrating_from_version_5_keeps_every_reply_and_adds_the_stage_3_tables(

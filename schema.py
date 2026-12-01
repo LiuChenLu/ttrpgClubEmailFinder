@@ -1,9 +1,8 @@
-"""The CSV handoff contract between stages: column lists, decision values, and
-the column check each stage runs on its input.
+"""Legacy CSV column lists, database decision values, and shared column checks.
 
-This is the single source of truth for column names. docs/data_flow.md
-describes it, and tests/test_docs.py fails if the two disagree. Has no
-dependency on the tavily package and reads no files at import time.
+This is the single source of truth for these names. docs/data_flow.md describes
+them, and tests/test_docs.py fails if the two disagree. Has no dependency on
+the tavily package and reads no files at import time.
 
 The sections run in stage order. From Stage 1 on, each stage's columns are
 derived the same way:
@@ -68,7 +67,7 @@ SEARCH_STATUSES = (SEARCH_STATUS_OK, SEARCH_STATUS_NO_RESULTS, SEARCH_STATUS_ERR
 RAW_CONTENT_STATUSES = ("succeeded", "empty", "missing")
 
 # `page_fetch.method`: how a page was fetched.
-FETCH_METHODS = ("tavily_extract", "playwright")
+FETCH_METHODS = ("tavily_extract",)
 
 # `page_fetch.status`: the outcome of one fetch attempt.
 FETCH_STATUSES = (
@@ -80,7 +79,7 @@ FETCH_STATUSES = (
 )
 
 # `rendered_search_result.content_source`: where the page text came from.
-CONTENT_SOURCES = ("search", "extract", "playwright", "none")
+CONTENT_SOURCES = ("search", "extract", "none")
 
 
 # --- Stage 0: institutions.csv ------------------------------------------------
@@ -128,7 +127,7 @@ FILTERED_FIELDNAMES = [
     *FILTERED_PREPENDED_FIELDNAMES, *SEARCH_FIELDNAMES, *KEYWORD_FIELDNAMES,
 ]
 
-# Decisions (written by Stage 2, read by Stages 3 and 4).
+# Decisions (written by Stage 2; Stage 3 reads the `candidate` view instead).
 
 # Downstream stages treat exactly this value as keep. Any other value, whatever
 # its text, is a discard.
@@ -248,7 +247,7 @@ TRIAGE_EXCLUSION_REASONS = (
 )
 
 
-# --- Stage 3: rendered_results.csv --------------------------------------------
+# --- Stage 3: legacy rendered_results.csv ------------------------------------
 
 # The keyword audit columns are only for checking Stage 2's work.
 RENDERED_DROPPED_FIELDNAMES = KEYWORD_FIELDNAMES
@@ -256,14 +255,14 @@ RENDERED_DROPPED_FIELDNAMES = KEYWORD_FIELDNAMES
 RENDERED_INSERT_AFTER = "raw_content_status"
 RENDERED_INSERTED_FIELDNAMES = ["extract_status"]
 # Appended after every other column.
-RENDERED_APPENDED_FIELDNAMES = ["render_status", "content_source"]
+RENDERED_APPENDED_FIELDNAMES = ["content_source"]
 RENDERED_NEW_FIELDNAMES = [
     *RENDERED_INSERTED_FIELDNAMES, *RENDERED_APPENDED_FIELDNAMES,
 ]
 
 
 def rendered_fieldnames(input_fieldnames: Sequence[str]) -> list[str]:
-    """Stage 3's output columns for a given Stage 2 header.
+    """Legacy Stage 3 CSV columns for a given Stage 2 header.
 
     Raises ValueError if the header lacks RENDERED_INSERT_AFTER, rather than
     silently leaving out the inserted column.

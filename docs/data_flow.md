@@ -1,21 +1,21 @@
-# CSV columns (implemented behaviour)
+# Data columns (implemented behaviour)
 
 The column lists are defined in [`schema.py`](../schema.py), and
 `tests/test_docs.py` fails if this file and `schema.py` disagree. Each column is
-listed once, under the stage that introduces it. A stage's file has every column
-from earlier stages first, in order, unless it says otherwise. Files in `data/`
+listed once, under the stage that introduces it. Legacy CSV files have every
+earlier-stage column first, in order, unless noted otherwise. Files in `data/`
 are gitignored and may come from older code, so don't treat them as the schema.
 Planned columns belong in [`specs/`](../specs/README.md), not here.
 
-Every stage after Stage 1 writes one row per input row. Stage 1 writes one row per
-search result.
+Stages 1 and 2 have legacy CSV contracts, but write database tables now. Stage 3
+also uses the database; Stage 4 still accepts the legacy rendered CSV.
 
 ## Stage 0: `institutions.csv` (legacy)
 
 Stage 0 no longer writes this file: it fills the `institutions` table (see
-[Database tables](#database-tables)). The columns below are the old CSV, which
-Stage 1 still reads until it moves to the database; a copy left in `data/` is
-stale. `generated_aliases` has no counterpart in the table.
+[Database tables](#database-tables)). The columns below are the old CSV, kept
+for older fixtures; Stage 1 reads the table. `generated_aliases` has no
+counterpart in the table.
 
 - `unitid`: IPEDS unit ID
 - `college_name`: IPEDS institution name
@@ -28,10 +28,10 @@ stale. `generated_aliases` has no counterpart in the table.
 ## Stage 1: `search_results.csv`
 
 **Legacy CSV contract.** Stage 1 no longer writes this file: it fills the
-`search*` tables below. The column list stays in `schema.py` only because
-Stages 3 and 4 still read CSVs shaped like it until they move; the sentinel
-rows it mentions no longer exist. One row per de-duplicated search result per
-college. Starts with the Stage 0 columns except `distance`.
+`search*` tables below. The column list stays in `schema.py` for older CSV
+fixtures. The sentinel rows it mentions no longer exist. One row per
+de-duplicated search result per college. Starts with the Stage 0 columns except
+`distance`.
 
 - `search_query`: query of the best-scoring result across queries
 - `result_title`: holds the exception text on error sentinel rows
@@ -45,7 +45,8 @@ college. Starts with the Stage 0 columns except `distance`.
 ## Stage 2: `filtered_candidates.csv`
 
 **Legacy CSV contract.** Stage 2a now writes `search_result_rule_decision`
-(below); Stage 3 still reads a CSV shaped like this. Rule-based only. Every input row is written, so the file is an audit trail.
+(below). Stage 3 reads the `candidate` view instead. Rule-based only. The
+column list stays in `schema.py` for older CSV fixtures.
 Rules and decision values: [stage 2](stages/stage2_filter_candidates.md). The
 columns are `decision`, then the Stage 1 columns **without `result_score`**
 (dropped on purpose, so no later stage sees it), then the two audit columns.
@@ -82,27 +83,30 @@ other page types, and combinations of those labels
 
 ## Stage 3: `rendered_results.csv`
 
-Rows with `decision == "keep"` get blank or short page text repaired. All other
-rows pass through with the three new columns blank. Details:
-[stage 3](stages/stage3_render_candidates.md). Columns are the Stage 2 columns
-**without the two keyword audit columns**, with `extract_status` inserted right
-after `raw_content_status`, and `render_status` and `content_source` appended.
-`raw_content_length` and `result_raw_content` are recomputed from the final text.
+**Legacy CSV contract:** Stage 3 now reads the `candidate` view and writes
+`page_fetch` and `rendered_search_result` database rows. The column list stays
+in `schema.py` for Stage 4's CSV input and older fixtures; Stage 3 no longer
+emits this file. Database output details:
+[stage 3](stages/stage3_render_candidates.md). The legacy columns are the Stage
+2 columns **without the two keyword audit columns**, with `extract_status`
+inserted right after `raw_content_status`, and `content_source` appended.
+`raw_content_length` and `result_raw_content` were recomputed from the final
+text.
 
-- `extract_status`: `succeeded`, `succeeded_empty`, `failed_per_url`,
-  `failed_exception` or `no_response_entry`; blank if `extract` wasn't attempted
-- `render_status`: `not_needed`, `succeeded` or `failed_per_url`; blank for
-  discarded rows and sentinels
-- `content_source`: `search`, `extract` or `playwright`; blank if the text is blank
+- `extract_status` (legacy): the final Tavily extract status, or blank if no
+  extraction was needed
+- `content_source`: `search`, `extract` or `none`
 
-`result_raw_content` is markdown or plain text depending on `content_source`.
-Playwright text has no link hrefs (`mailto:`, Discord invites).
+`result_raw_content` comes from Tavily search or extraction; existing search
+text and extracted text remain markdown where returned by Tavily.
 
 ## Stage 4: `ttrpg_clubs_contacts.csv`
 
-Offline text processing. Rows with `decision == "keep"` are scanned; all others
-get the defaults below. Each row is still one search result, not one club.
-Details: [stage 4](stages/stage4_extract_contact_info.md). Columns are all Stage 3
+Offline text processing. The current implementation still expects the legacy
+`rendered_results.csv`; Stage 3 no longer produces it. Rows with
+`decision == "keep"` are scanned; all others get the defaults below. Each row
+is still one search result, not one club. Details:
+[stage 4](stages/stage4_extract_contact_info.md). Columns are all Stage 3
 columns, then:
 
 - `has_contact_signal`: bool; true if an email, Discord invite or contact word
@@ -265,11 +269,12 @@ looks up (`url`, `method`) here before each fetch and reuses a successful row.
 - `page_fetch_id`: primary key.
 - `run_id`: foreign key to `run`: the Stage 3 run that made the attempt.
 - `url`: the normalized URL fetched.
-- `method`: one of `schema.FETCH_METHODS`: `tavily_extract` or `playwright`.
+- `method`: currently `schema.FETCH_METHODS`: `tavily_extract`. Older databases
+  may contain historical `playwright` rows.
 - `status`: one of `schema.FETCH_STATUSES`: `succeeded`, `succeeded_empty`,
   `failed_per_url`, `failed_exception` or `no_response_entry`.
 - `content`: page text. `NULL` unless `succeeded`.
-- `raw_response`: the extract reply as JSON, untouched. `NULL` for `playwright`.
+- `raw_response`: the extract reply as JSON, untouched.
 - `error`: the failure text, else `NULL`.
 - `fetched_at`: UTC, set by SQLite.
 
@@ -282,10 +287,9 @@ joins it to the chosen text (`search` text stays in
 
 - `search_result_id`: primary key. Foreign key to `search_results`.
 - `run_id`: foreign key to `run`: the Stage 3 run that wrote the row.
-- `content_source`: one of `schema.CONTENT_SOURCES`: `search`, `extract`,
-  `playwright` or `none`.
-- `page_fetch_id`: foreign key to `page_fetch`. Set only for `extract` and
-  `playwright`.
+- `content_source`: one of `schema.CONTENT_SOURCES`: `search`, `extract` or
+  `none`. Older databases may contain historical `playwright` rows.
+- `page_fetch_id`: foreign key to `page_fetch`. Set only for `extract`.
 
 #### `contact_signal`
 

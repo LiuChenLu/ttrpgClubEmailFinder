@@ -129,7 +129,7 @@ def test_schema_chain_matches_what_each_stage_says_it_drops_and_adds():
     assert schema.SEARCH_RESULTS_FIELDNAMES[0] == "unitid"
     assert "distance" not in schema.SEARCH_RESULTS_FIELDNAMES
     assert schema.FILTERED_FIELDNAMES[0] == "decision"
-    assert schema.RENDERED_FIELDNAMES[-2:] == ["render_status", "content_source"]
+    assert schema.RENDERED_FIELDNAMES[-1:] == ["content_source"]
     assert schema.CONTACT_FIELDNAMES[-3:] == schema.CONTACT_NEW_FIELDNAMES
 
 

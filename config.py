@@ -16,20 +16,17 @@ DEFAULT_INPUT_CSV = HAS_TTRPG_CLUB_PATH
 
 # Output of stage 1
 SEARCH_RESULTS_CSV = "./data/search_results.csv"
-# Output of stage 2
+# Legacy Stage 2 CSV paths, removed when the remaining CSV stages migrate.
 DEFAULT_FILTERED_CSV = "./data/filtered_candidates.csv"
-# Output of stage 2b. Stage 3 still reads DEFAULT_FILTERED_CSV; switch it to
-# this file once the triage prompt has been evaluated.
 DEFAULT_LLM_FILTERED_CSV = "./data/llm_filtered_candidates.csv"
-# SQLite file for Stage 2b's saved model replies and results. Other stages'
-# output may move in later.
+# SQLite file for pipeline data and saved model replies.
 DATABASE_PATH = "./data/database.sqlite"
 # The 2b eval harness (evals/llm_triage/) works in its own database, so eval
 # rows never mix with real institutions and results.
 EVAL_DATABASE_PATH = "./data/eval_triage.sqlite"
 # One NNNN_name.sql file per schema change, applied in name order.
 MIGRATIONS_DIR = "./migrations"
-# Output of stage 3
+# Legacy Stage 3 CSV input still used by Stage 4 until it moves to the database.
 RENDERED_RESULTS_CSV = "./data/rendered_results.csv"
 # Output of stage 4
 DEFAULT_CONTACTS_CSV = "./data/ttrpg_clubs_contacts.csv"
@@ -124,19 +121,6 @@ EXTRACT_CREDITS_PER_URL = 1
 # Stage 3 refuses to start a run estimated above this many Tavily credits
 # unless the user passes --yes. The estimate is uncached URLs x credits per URL.
 MAX_UNCONFIRMED_EXTRACT_CREDITS = 100
-
-# Non-blank page text shorter than this on a .edu URL may be a JS stub, so it is
-# re-fetched with Playwright.
-SHORT_CONTENT_CHARS = 1000
-
-# Per-page limit for Playwright's goto() and inner_text().
-PLAYWRIGHT_TIMEOUT_MS = 30_000
-
-# Number of browser deaths in a row that abort the run. Each death relaunches
-# Chromium and marks that URL failed; without a cap, a systemic problem (out of
-# memory, a broken install) would silently mark every remaining row failed. A 
-# Playwright call that ends with the browser still alive resets the count.
-PLAYWRIGHT_MAX_CONSECUTIVE_CRASHES = 3
 
 # --- gating ----------------------------------------------------------------
 
