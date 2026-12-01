@@ -8,7 +8,7 @@ are gitignored and may come from older code, so don't treat them as the schema.
 Planned columns belong in [`specs/`](../specs/README.md), not here.
 
 Stages 1 and 2 have legacy CSV contracts, but write database tables now. Stage 3
-also uses the database; Stage 4 still accepts the legacy rendered CSV.
+also uses the database.
 
 ## Stage 0: `institutions.csv` (legacy)
 
@@ -85,8 +85,8 @@ other page types, and combinations of those labels
 
 **Legacy CSV contract:** Stage 3 now reads the `candidate` view and writes
 `page_fetch` and `rendered_search_result` database rows. The column list stays
-in `schema.py` for Stage 4's CSV input and older fixtures; Stage 3 no longer
-emits this file. Database output details:
+in `schema.py` for older fixtures; Stage 3 no longer emits this file. Database
+output details:
 [stage 3](stages/stage3_render_candidates.md). The legacy columns are the Stage
 2 columns **without the two keyword audit columns**, with `extract_status`
 inserted right after `raw_content_status`, and `content_source` appended.
@@ -99,20 +99,6 @@ text.
 
 `result_raw_content` comes from Tavily search or extraction; existing search
 text and extracted text remain markdown where returned by Tavily.
-
-## Stage 4: `ttrpg_clubs_contacts.csv`
-
-Offline text processing. The current implementation still expects the legacy
-`rendered_results.csv`; Stage 3 no longer produces it. Rows with
-`decision == "keep"` are scanned; all others get the defaults below. Each row
-is still one search result, not one club. Details:
-[stage 4](stages/stage4_extract_contact_info.md). Columns are all Stage 3
-columns, then:
-
-- `has_contact_signal`: bool; true if an email, Discord invite or contact word
-  was found; `False` on unscanned rows
-- `email_found`: deduplicated emails from page text and snippet, `; `-separated
-- `discord_found`: Discord invites from page text, `; `-separated
 
 ## Database tables
 
@@ -290,14 +276,3 @@ joins it to the chosen text (`search` text stays in
 - `content_source`: one of `schema.CONTENT_SOURCES`: `search`, `extract` or
   `none`. Older databases may contain historical `playwright` rows.
 - `page_fetch_id`: foreign key to `page_fetch`. Set only for `extract`.
-
-#### `contact_signal`
-
-The Stage 4 regex pre-signal for the future LLM step: one row per candidate. A
-rerun replaces the rows in its scope.
-
-- `search_result_id`: primary key. Foreign key to `search_results`.
-- `run_id`: foreign key to `run`: the run that wrote the row.
-- `has_contact_signal`: 1 if an email or Discord invite was found, else 0.
-- `emails`: JSON list of email addresses found.
-- `discord_invites`: JSON list of Discord invite links found.

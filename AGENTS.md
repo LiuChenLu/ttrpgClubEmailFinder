@@ -4,7 +4,7 @@ Instructions for AI coding agents. Human overview: [README.md](README.md).
 
 ## What this is
 
-A pipeline (Stages 0 to 4, one script each) that finds contact info for TTRPG
+A pipeline (Stages 0 to 3, one script each) that finds contact info for TTRPG
 clubs at US colleges. Map of stages, files and pitfalls:
 [docs/architecture.md](docs/architecture.md). The only LLM call is Stage 2b triage (Gemini).
 

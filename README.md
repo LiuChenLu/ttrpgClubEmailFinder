@@ -3,12 +3,12 @@
 A pipeline that finds contact info (email, Discord) for tabletop-RPG and gaming
 clubs at US colleges. It starts from the IPEDS institution list, searches for
 club pages with Tavily, filters the results, extracts blank page text with
-Tavily, and prepares contact signals for CSV extraction.
+Tavily, and stores rendered candidate pages in SQLite.
 
-**Current state:** Stages 0 through 3 use the database. Stage 4 still expects
-the legacy rendered CSV, so the current scripts do not run end to end. The
-pipeline writes one row per search result; it does not yet identify individual
-clubs or reliably check which school a page belongs to. See
+**Current state:** Stages 0 through 3 use the database. The pipeline ends with
+rendered candidate pages; it does not extract contact details. It writes one
+row per search result and does not yet identify individual clubs or reliably
+check which school a page belongs to. See
 [`specs/`](specs/README.md).
 
 ## Running it
@@ -34,9 +34,7 @@ docstring; details in
 Stages 0, 1, 2a, 2b and 3 read and write `data/database.sqlite` (`--db` to use
 another file). Stage 3 takes `--unitids` / `--unitids-file` to select
 institutions, defaults to the latest completed Stage 2b run, and accepts
-`--all` to process every unrendered current candidate. Stage 4 still takes
-`--input` and `--output`; it must be migrated before it can consume Stage 3's
-database output.
+`--all` to process every unrendered current candidate.
 Stage 1 searches every kept institution unless `--unitids` or `--unitids-file`
 limits it, and skips searches already saved. Full runs can spend Tavily credits;
 check

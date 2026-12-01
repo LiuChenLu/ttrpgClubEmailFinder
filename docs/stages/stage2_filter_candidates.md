@@ -2,8 +2,8 @@
 
 **Input:** the Stage 1 tables. **Output:** the `search_result_rule_decision`
 (2a) and `triage_decision` (2b) tables of `data/database.sqlite`, plus 2b's saved
-model replies; see [Saved model replies](#saved-model-replies). Stages 3 and 4
-read the view `candidate`: results kept by 2a and by their current 2b decision.
+model replies; see [Saved model replies](#saved-model-replies). Stage 3 reads
+the view `candidate`: results kept by 2a and by their current 2b decision.
 The inspection view `llm_filtered` shows results from each institution's latest
 Stage 1 run with their latest scoped 2a and 2b decisions.
 
@@ -314,9 +314,6 @@ replies already paid for are reused. Rerunning it changes nothing. An
 - `TRIAGE_MODEL`, `TRIAGE_THINKING_LEVEL`, the prompt (`v0`) and the five
   few-shot examples are a first guess and haven't been evaluated. No eval
   exists.
-- Stage 4 still reads a legacy CSV, so the database pipeline does not yet reach
-  contact extraction. See [Stage 3](stage3_render_candidates.md) and
-  [Stage 4](stage4_extract_contact_info.md).
 - Nothing prunes old runs: each run adds one `triage_decision` row per in-scope
   result. Never delete from `llm_triage_response`; those replies cost API calls.
 - `compare_triage_runs.py` skips the evidence quotes.

@@ -46,7 +46,6 @@ def introduced_by_stage():
         2: stage2,
         "2b": schema.TRIAGE_NEW_FIELDNAMES,
         3: schema.RENDERED_NEW_FIELDNAMES,
-        4: schema.CONTACT_NEW_FIELDNAMES,
     }
 
 
@@ -130,7 +129,6 @@ def test_schema_chain_matches_what_each_stage_says_it_drops_and_adds():
     assert "distance" not in schema.SEARCH_RESULTS_FIELDNAMES
     assert schema.FILTERED_FIELDNAMES[0] == "decision"
     assert schema.RENDERED_FIELDNAMES[-1:] == ["content_source"]
-    assert schema.CONTACT_FIELDNAMES[-3:] == schema.CONTACT_NEW_FIELDNAMES
 
 
 @pytest.mark.parametrize(

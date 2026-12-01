@@ -35,7 +35,7 @@ def require_columns(
 # nowhere else. The SQLite migration spec lists the tuples later phases add.
 
 # `run.stage`: which stage a run row belongs to.
-STAGES = ("0", "1", "2a", "2b", "3", "4pre", "pipeline")
+STAGES = ("0", "1", "2a", "2b", "3", "pipeline")
 
 # `institutions.exclusion_reason`: NULL when the institution is kept. Stage 0
 # gives the first rule that matches, in this order.
@@ -274,14 +274,3 @@ def rendered_fieldnames(input_fieldnames: Sequence[str]) -> list[str]:
 
 
 RENDERED_FIELDNAMES = rendered_fieldnames(FILTERED_FIELDNAMES)
-
-
-# --- Stage 4: ttrpg_clubs_contacts.csv ----------------------------------------
-
-# Stage 4 drops nothing; it appends to every Stage 3 column.
-CONTACT_DROPPED_FIELDNAMES: list[str] = []
-CONTACT_NEW_FIELDNAMES = ["has_contact_signal", "email_found", "discord_found"]
-CONTACT_FIELDNAMES = [
-    *(c for c in RENDERED_FIELDNAMES if c not in CONTACT_DROPPED_FIELDNAMES),
-    *CONTACT_NEW_FIELDNAMES,
-]

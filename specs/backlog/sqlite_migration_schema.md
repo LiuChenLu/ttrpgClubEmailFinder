@@ -110,12 +110,12 @@ Views:
   run whose row has labels (`page_type IS NOT NULL`). If no run labeled it, use
   the latest row. This way a `--cache-only` `cache_miss` never hides a real label.
 - `candidate`: `rule_kept` rows whose `triage_decision_current.kept = 1`, joined
-  to `institutions` (`institution_name`, `aliases`, `official_website`). Stages
-  3 and 4 read only this view.
+  to `institutions` (`institution_name`, `aliases`, `official_website`). Stage 3
+  reads this view.
 - `triage_run`: `run` rows with `stage = '2b'`, with `args_json` fields pulled
   out via `json_extract`, for `compare_triage_runs.py`.
 
-### 0006 (P5): Stage 3 and the Stage 4 pre-signal
+### 0006 (P5): Stage 3 tables
 
 ```sql
 CREATE TABLE page_fetch (           -- fact: one row per fetch attempt
@@ -137,14 +137,6 @@ CREATE TABLE rendered_search_result (   -- derived, one row per candidate handle
     run_id INTEGER REFERENCES run(run_id),
     content_source TEXT,            -- schema.CONTENT_SOURCES: search | extract | playwright | none
     page_fetch_id INTEGER REFERENCES page_fetch(page_fetch_id)  -- set iff extract/playwright
-) STRICT;
-
-CREATE TABLE contact_signal (       -- derived: regex pre-signal for the Stage 4 LLM
-    search_result_id INTEGER PRIMARY KEY REFERENCES search_results(search_result_id),
-    run_id INTEGER REFERENCES run(run_id),
-    has_contact_signal INTEGER,
-    emails TEXT,                    -- JSON list
-    discord_invites TEXT            -- JSON list
 ) STRICT;
 
 -- BEFORE DELETE trigger on page_fetch
@@ -169,14 +161,13 @@ including `content_source = 'search'` (text stays in
 ### 0007 (P6): debugging views
 
 - `institution_progress`: one row per institution. Columns: `kept`, and counts
-  of searches, search errors, results, `rule_kept`, candidates, rendered and
-  with a contact signal.
+  of searches, search errors, results, `rule_kept`, candidates and rendered.
 - `search_result_overview`: one row per search result. It replaces the wide CSV
   as the audit trail. Columns: institution name, URL, title, search query, rule
   kept/reason, current triage kept/reason/page_type/institution/status,
-  content_source, `length(content)`, `has_contact_signal`.
+  content_source and `length(content)`.
 
-## Stage behaviour (Stages 1 to 4)
+## Stage behaviour (Stages 1 to 3)
 
 - **Stage 1**, for each in-scope institution and each query template
   (`template.format(name=institution_name)`):
@@ -210,10 +201,6 @@ including `content_source = 'search'` (text stays in
     together.
   - The old `extract_status`/`render_status` columns are no longer stored; they
     can be derived from `page_fetch`.
-- **Stage 4 pre-signal** runs `extract_contact_info.py`'s regexes over
-  `search_result_content` plus snippets for in-scope candidates and replaces
-  their `contact_signal` rows.
-
 ## Run wrapper (`run_pipeline.py`)
 
 - **Scope:** `--sample N --seed S`, or `--unitids` / `--unitids-file`.
@@ -223,7 +210,7 @@ including `content_source = 'search'` (text stays in
   - Child stage runs carry `parent_run_id`.
   - `config.HAS_TTRPG_CLUB_PATH` is retired; a hand-picked list goes through
     `--unitids-file`.
-- **Stages:** `--stages` (default `1,2a,2b,3,4pre`) runs the stage functions
+- **Stages:** `--stages` (default `1,2a,2b,3`) runs the stage functions
   in-process, in order.
 - **Spending:**
   - Before Stage 1, estimate uncached searches × credits. Refuse above
@@ -235,7 +222,7 @@ including `content_source = 'search'` (text stays in
 - Each stage module exposes `run_stage(conn, *, run_id, unitids, …, clients)`.
   Clients (Tavily, Gemini, renderer) are injected so tests stay offline.
 
-## Sketch only: Stage 4 LLM tables (do not create)
+## Sketch only: future LLM contact-assessment tables (do not create)
 
 To be designed after real Stage 3 output exists:
 - `llm_extract_prompt` and `llm_extract_response`: the same shape as the triage
@@ -246,5 +233,4 @@ To be designed after real Stage 3 output exists:
 - `contact(contact_id, club_mention_id, type, address, vocative)`.
 - `club_contact_view`: one row per contact per mention, with institution and
   source URL.
-- Committed per model call. Reads `candidate`, `search_result_content` and
-  `contact_signal`.
+- Committed per model call. Reads `candidate` and `search_result_content`.

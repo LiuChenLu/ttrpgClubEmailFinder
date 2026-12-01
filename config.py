@@ -26,10 +26,6 @@ DATABASE_PATH = "./data/database.sqlite"
 EVAL_DATABASE_PATH = "./data/eval_triage.sqlite"
 # One NNNN_name.sql file per schema change, applied in name order.
 MIGRATIONS_DIR = "./migrations"
-# Legacy Stage 3 CSV input still used by Stage 4 until it moves to the database.
-RENDERED_RESULTS_CSV = "./data/rendered_results.csv"
-# Output of stage 4
-DEFAULT_CONTACTS_CSV = "./data/ttrpg_clubs_contacts.csv"
 
 # --- institutions (stage 0) -------------------------------------------------
 

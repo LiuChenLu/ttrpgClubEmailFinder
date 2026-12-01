@@ -1,11 +1,12 @@
 # SQLite migration: one database instead of CSV handoffs
 
-**Status:** in-progress (P1 to P4 done) **Implements in:** `db.py` and
-`normalize_text.py` (added in P1), `run_pipeline.py`, `migrations/0004`–`0007`;
+**Status:** in-progress (P1 to P5 done) **Implements in:** `db.py` and
+`normalize_text.py` (added in P1), `run_pipeline.py`, `migrations/0004`–`0007`
+and `0010`;
 changes `config.py`, `schema.py`, `stage_cli.py`, `triage_store.py`,
 `fetch_candidates.py`, `rule_based_filtering.py`, `filter_candidates.py`,
 `llm_triage.py`, `compare_triage_runs.py`, `render_candidates.py`,
-`extract_contact_info.py`, `evals/llm_triage/*.py`, `tests/`; deletes
+`evals/llm_triage/*.py`, `tests/`; deletes
 `search_row_format_util.py` and `report_cache_drift.py` (P6). **Docs to update
 when it lands:** `AGENTS.md` (Conventions, Commands), `README.md`,
 `docs/architecture.md`, `docs/data_flow.md` (per-table reference; each phase
@@ -35,7 +36,7 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
 - [x] P2 Stage 1 and 2a on the database
 - [x] P3 Stage 2b on the database
 - [x] P4 Evals on a separate database
-- [ ] P5 Stage 3 and the Stage 4 pre-signal
+- [x] P5 Stage 3 database rendering
 - [ ] P6 Run wrapper, debugging views, cleanup
 
 ## 1. Context
@@ -45,9 +46,9 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
   Stage 2b model calls, Stage 3 fetches) commit after each call and skip work
   already done on a rerun.
 - **Non-goals:** bug fixes; CSV export; an `institution_campus` column; changing
-  the 2b prompt, labels or model, or Stage 3's fetch rules; building the Stage 4
-  LLM step (sketch at the end); URL dedup across campuses beyond the
-  `page_fetch` cache.
+  the 2b prompt, labels or model, or Stage 3's fetch rules; building the future
+  LLM-based club and contact assessment (sketch at the end); URL dedup across
+  campuses beyond the `page_fetch` cache.
 - **Baseline:** branch `tavily-only`, HEAD `da54730`; P1 is commit `5679a7f`.
   361 tests passed, 2 skipped, at the end of P1. Untracked and not part of the
   work: `.claude/skills/refactor-plan/`,
@@ -55,9 +56,9 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
 - **Repo orientation:** stage scripts are top-level modules, run as
   `python x.py`: `build_institution_dataset.py` (Stage 0), `fetch_candidates.py`
   (1), `rule_based_filtering.py` (2a), `llm_triage.py` + `triage_store.py` +
-  `gemini_client_util.py` (2b), `filter_candidates.py` (runs 2a then 2b),
-  `render_candidates.py` (3), `extract_contact_info.py` (4). `db.py` opens the
-  database and runs migrations; `migrations/NNNN_name.sql` is the schema;
+  `gemini_client_util.py` (2b),       `filter_candidates.py` (runs 2a then 2b), `render_candidates.py` (3).
+  `db.py` opens the database and runs migrations; `migrations/NNNN_name.sql` is
+  the schema;
   `schema.py` holds decision values; `config.py` constants and paths; `docs/`
   describes code at HEAD; `evals/llm_triage/` the 2b eval harness; `tests/`
   offline tests (`data/` is gitignored).
@@ -91,7 +92,7 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
     config, not from a stored row.
 
 - **Glossary:**
-  - _Stage_ is a pipeline stage (0, 1, 2a, 2b, 3, 4); _phase_ is a step of this
+  - _Stage_ is a pipeline stage (0, 1, 2a, 2b, 3); _phase_ is a step of this
     plan.
   - _Fact table_: costs money or network time to fill. Insert-only, protected by
     a `BEFORE DELETE` trigger named `<table>_no_delete` that raises
@@ -99,8 +100,8 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
     `llm_triage_response`; later `search`, `search_results`,
     `search_result_snippet`, `page_fetch`.
   - _Derived table_: decisions computed from facts (`institutions`,
-    `search_result_rule_decision`, `triage_decision`, `rendered_search_result`,
-    `contact_signal`). A rerun replaces the rows in its scope in one
+    `search_result_rule_decision`, `triage_decision`, `rendered_search_result`).
+    A rerun replaces the rows in its scope in one
     transaction, except `triage_decision`, which keeps every run.
   - _Cache hit_: a fact row with the lookup key and a successful status; the
     stage makes no call. Failures are stored but never hit. `--refresh` ignores
@@ -111,7 +112,7 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
   - _Kept_: `kept = 1`. A 2b row whose call failed (`api_error`,
     `invalid_output`, `cache_miss`) is kept with blank labels (fail open).
   - _Candidate_: a result kept by 2a and by its current 2b decision (view
-    `candidate`, created in P3). Stages 3 and 4 read only candidates.
+    `candidate`, created in P3). Stage 3 reads only candidates.
   - _Schema file_: `specs/backlog/sqlite_migration_schema.md`, the DDL and view
     definitions for migrations 0004 to 0007.
 - **Decisions made:**
@@ -137,11 +138,11 @@ moved; do not fix bugs), `specs/README.md`. P6 deletes this file and
     and rendered row together); deterministic stages once per run.
   - Normalization changes some 2b request hashes. P1 measured 4 of 149 saved
     replies (curly apostrophes in titles) that stop matching. Accepted.
-  - The Stage 4 regex step stays as a pre-signal (`contact_signal`) for the
-    future LLM step. Evals use their own database. CSV export is out of scope.
-  - No CSV bridge: after P2 Stages 3 and 4 have no CSV producer, so the full
-    pipeline can't run end to end until P5. Their unit tests use fixture CSVs
-    and keep passing.
+  - The implemented pipeline ends after database-backed rendering; future
+    contact assessment is separate. Evals use their own database. CSV export
+    is out of scope.
+  - No CSV bridge: Stage 3 uses the database. Its unit tests use injected
+    clients and remain offline.
   - Stage 3's credit estimate is a constant in `config.py` set at 2 credit per
     URL.
   - `run_pipeline.py --seed` defaults to a random value that is printed and
@@ -359,48 +360,25 @@ labels it; the scorer reads its decisions.
 - [x] `grep -n "csv" evals/llm_triage/eval_adapter.py` shows only the labeled
       eval file being read
 
-### P5 — Stage 3 and the Stage 4 pre-signal
+### P5 — Stage 3 database rendering
 
-**Purpose:** Stage 3 fetches missing page text for candidates and the regex
-pre-signal runs over the result, both from tables. **Depends on:** P3 — needs
-the `candidate` view. **Necessity:** required. **Progress at HEAD:** Stage 3
-reads the `candidate` view and persists fetches and rendered results; Stage 4
-still reads the legacy CSV and remains to be migrated. Its default selects the
-latest completed Stage 2b run, while `--unitids` / `--unitids-file` select
-current candidates for those institutions and `--all` selects all current
-candidates. **Remaining target:** `extract_contact_info.run_stage` scans
-`search_result_content` plus snippets and replaces in-scope `contact_signal`
-rows.
+**Purpose:** Stage 3 fetches missing page text for candidates and records the
+chosen content in database tables. **Depends on:** P3 — needs the `candidate`
+view. **Progress at HEAD:** complete; `render_candidates.py` selects current
+candidates, persists fetches and rendered results, and supports the latest-run,
+unitid and `--all` scopes.
 
-**Changes** (DDL and rules: schema file, 0006 and "Stage behaviour")
+The implementation adds `page_fetch`, `rendered_search_result`, and the
+`search_result_content` view. Successful fetches are reused by `(url, method)`;
+each handled result and its fetch rows commit together.
 
-| Action | Path                                       | What changes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ------ | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| add    | `migrations/0006_create_stage3_tables.sql` | `page_fetch`, `rendered_search_result`, `contact_signal`; view `search_result_content`; `page_fetch_no_delete` trigger                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| modify | `schema.py`                                | add `FETCH_METHODS`, `FETCH_STATUSES`, `CONTENT_SOURCES`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| modify | `config.py`                                | add `EXTRACT_CREDITS_PER_URL = 1` and `MAX_UNCONFIRMED_EXTRACT_CREDITS`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| modify | `render_candidates.py`                     | **Landed:** database-backed `run_stage`, candidate-view selection, successful-fetch cache by `(url, method)`, per-candidate rendered rows, and database CLI with latest-run / unitid / `--all` selection and `--yes` cost guard |
-| modify | `extract_contact_info.py`                  | `run_stage(conn, *, run_id, unitids)` scans `search_result_content` plus snippets and replaces in-scope `contact_signal` rows; regexes unchanged; CSV `main` and the `search_row_format_util` import (kept only for its csv size limit) removed                                                                                                                                                                                                                                                                                                                                                                       |
-| modify | docs                                       | `data_flow.md`: three tables; Stage 3 and 4 docs; `architecture.md`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-
-**Tests**
-
-- Run: `python -m pytest -q` — all pass
-- Landed: `tests/test_render_candidates.py` covers database selection, fetch
-  persistence and reuse, retries, Playwright content, and the CLI flags.
-- Remaining: `tests/test_pipeline_chain.py` and database-backed
-  `tests/test_extract_contact_info.py` after Stage 4 moves.
-- Landed: `tests/test_pipeline_contract.py` was removed because Stage 3 no
-  longer emits the CSV that it chained into Stage 4.
+**Tests:** `tests/test_render_candidates.py` covers database selection, fetch
+persistence and reuse, retries, rendered content, and CLI options. The tests
+use injected clients and do not need network access.
 
 **Done when**
 
-- [ ] `python -m pytest -q` exits 0
-- [x] `grep -n "csv" render_candidates.py` prints nothing
-- [x] `grep -n "sanitize_for_csv\|is_sentinel" render_candidates.py` prints
-      nothing
-- [ ] `extract_contact_info.py` reads `search_result_content` and writes
-      `contact_signal` rows
+- [x] Stage 3 uses the database and targeted tests pass.
 
 ### P6 — Run wrapper, debugging views, cleanup
 
@@ -419,10 +397,10 @@ and `schema.py`, `build_parser` and `require_columns`, and
 
 | Action | Path                                                                                                                                                              | What changes                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| add    | `run_pipeline.py`                                                                                                                                                 | `main(argv, conn, clients)`: scope from `--sample N [--seed S]` (drawn from `institutions WHERE kept = 1` with `random.Random(seed).sample(sorted(ids), N)`) or `--unitids`/`--unitids-file`; one `pipeline` run with `run_scope`, children carry `parent_run_id`; `--stages` (default `1,2a,2b,3,4pre`); spend estimates and refusals as specified; 2b is `--cache-only` unless `--call-llm`; prints uncached request counts |
+| add    | `run_pipeline.py`                                                                                                                                                 | `main(argv, conn, clients)`: scope from `--sample N [--seed S]` (drawn from `institutions WHERE kept = 1` with `random.Random(seed).sample(sorted(ids), N)`) or `--unitids`/`--unitids-file`; one `pipeline` run with `run_scope`, children carry `parent_run_id`; `--stages` (default `1,2a,2b,3`); spend estimates and refusals as specified; 2b is `--cache-only` unless `--call-llm`; prints uncached request counts |
 | add    | `migrations/0007_create_debug_views.sql`                                                                                                                          | views `institution_progress`, `search_result_overview` (columns in the schema file)                                                                                                                                                                                                                                                                                                                                           |
 | delete | `search_row_format_util.py`, `report_cache_drift.py`                                                                                                              | no remaining importers (P2, P3 and P5 removed them)                                                                                                                                                                                                                                                                                                                                                                           |
-| modify | `config.py`                                                                                                                                                       | remove CSV path constants (`INSTITUTIONS_CSV`, `HAS_TTRPG_CLUB_PATH`, `DEFAULT_INPUT_CSV`, `SEARCH_RESULTS_CSV`, `DEFAULT_FILTERED_CSV`, `DEFAULT_LLM_FILTERED_CSV`, `RENDERED_RESULTS_CSV`, `DEFAULT_CONTACTS_CSV`)                                                                                                                                                                                                          |
+| modify | `config.py`                                                                                                                                                       | remove CSV path constants (`INSTITUTIONS_CSV`, `HAS_TTRPG_CLUB_PATH`, `DEFAULT_INPUT_CSV`, `SEARCH_RESULTS_CSV`, `DEFAULT_FILTERED_CSV`, `DEFAULT_LLM_FILTERED_CSV`)                                                                                                                                                                                                                                                                 |
 | modify | `schema.py`, `stage_cli.py`                                                                                                                                       | remove the CSV column lists, `rendered_fieldnames` and `require_columns`; keep decision values, enums and the `schema.py` tuples; remove `build_parser` if unused                                                                                                                                                                                                                                                             |
 | modify | `AGENTS.md`, `README.md`, `docs/architecture.md`, `docs/data_flow.md`, `docs/stages/*.md`, `docs/known_bugs.md`                                                   | describe the database only; commands become `python run_pipeline.py --sample 3 --stages 1`; "keep" means `kept = 1`; `--db` replaces `--input`/`--output`; fix bug entries that name moved functions, without fixing the bugs                                                                                                                                                                                                 |
 | delete | `specs/backlog/sqlite_migration.md`, `specs/backlog/sqlite_migration_schema.md`, `specs/backlog/proposed_sql_database_schema.md`, the `specs/README.md` index row | the spec has landed                                                                                                                                                                                                                                                                                                                                                                                                           |

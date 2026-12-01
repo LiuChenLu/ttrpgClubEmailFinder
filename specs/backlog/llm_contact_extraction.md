@@ -1,13 +1,12 @@
 # Proposal: LLM Relevance Assessment for the Club-Finding Pipeline
 
 **Status:** draft, early design. **Nothing in this file is implemented.** It was
-written before the pipeline was split into Stages 0 to 4 and before the Stage 2b
-triage spec, so the pipeline diagram and cost numbers (6,000 schools, 3 queries)
+written before the current database-backed pipeline and before the Stage 2b
+triage spec, so its pipeline diagram and cost numbers (6,000 schools, 3 queries)
 are out of date. **Scope:** v1 — single model, single combined call, no cascade
-**Implements in:** a new stage after `render_candidates.py`; would replace or
-extend `extract_contact_info.py`. **Docs to update when it lands:**
-`docs/architecture.md`, `docs/data_flow.md` (new CSV columns),
-`docs/stages/stage4_extract_contact_info.md`. **Related:**
+**Implements in:** a new, independent step after `render_candidates.py`.
+**Docs to update when it lands:** `docs/architecture.md`, `docs/data_flow.md`,
+and a new stage document. **Related:**
 [stage2b_llm_triage/spec.md](../stage2b_llm_triage/spec.md) is a separate, cheaper
 LLM step that only reads URL and title.
 

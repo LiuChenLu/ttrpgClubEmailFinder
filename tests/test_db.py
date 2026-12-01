@@ -219,6 +219,11 @@ def test_check_value_names_the_field_and_the_options():
         db.check_value("stage", "9", schema.STAGES)
 
 
+def test_check_value_rejects_removed_stage():
+    with pytest.raises(ValueError):
+        db.check_value("stage", "4pre", schema.STAGES)
+
+
 def test_check_value_rejects_none_unless_it_is_allowed():
     with pytest.raises(ValueError):
         db.check_value("stage", None, schema.STAGES)
@@ -454,7 +459,7 @@ def test_migrating_from_version_3_keeps_every_reply_and_adds_the_search_tables(
     assert db.schema_version(new) == len(db.migration_files())
 
 
-STAGE3_TABLES = ("page_fetch", "rendered_search_result", "contact_signal")
+STAGE3_TABLES = ("page_fetch", "rendered_search_result")
 
 
 def add_stage3_rows(connection):
@@ -466,10 +471,26 @@ def add_stage3_rows(connection):
     connection.commit()
 
 
-def test_migration_0006_creates_the_stage_3_tables_and_view(conn):
+def test_stage_3_tables_and_view_remain_after_cleanup_migration(conn):
     names = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master")}
 
     assert set(STAGE3_TABLES) | {"search_result_content"} <= names
+    assert "contact_signal" not in names
+
+
+def test_migration_0010_removes_contact_signal_from_existing_databases(tmp_path):
+    path = str(tmp_path / "database.sqlite")
+    old = db.connect(path, migrations_up_to(tmp_path, 9))
+    assert old.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'contact_signal'"
+    ).fetchone()
+    old.close()
+
+    updated = db.connect(path)
+    names = {row["name"] for row in updated.execute("SELECT name FROM sqlite_master")}
+
+    assert "contact_signal" not in names
+    updated.close()
 
 
 def test_migration_0007_view_shows_latest_search_and_filter_decisions(conn):
@@ -669,13 +690,10 @@ def test_the_derived_stage_3_tables_can_be_replaced(conn):
         "INSERT INTO rendered_search_result (search_result_id, content_source)"
         " VALUES (1, 'search')"
     )
-    conn.execute("INSERT INTO contact_signal (search_result_id) VALUES (1)")
 
     conn.execute("DELETE FROM rendered_search_result")
-    conn.execute("DELETE FROM contact_signal")
 
     assert count_rows(conn, "rendered_search_result") == 0
-    assert count_rows(conn, "contact_signal") == 0
 
 
 def test_search_result_content_picks_the_text_by_content_source(conn):
