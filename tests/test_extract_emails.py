@@ -1,0 +1,292 @@
+import sqlite3
+
+import db
+import extract_emails
+import pytest
+
+
+def add_run(conn, stage, unitids=None):
+    return db.start_run(
+        conn,
+        stage,
+        unitids=unitids,
+        get_git_state=lambda: (None, None),
+    )
+
+
+def add_search_result(conn, run_id, unitid, result_id, content, *, snippet=True):
+    search_id = conn.execute(
+        "INSERT INTO search (run_id, unitid, search_query, status)"
+        " VALUES (?, ?, 'tabletop club', 'ok')",
+        (run_id, unitid),
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO search_results"
+        " (search_result_id, unitid, first_search_id, result_url,"
+        " raw_content_status, result_raw_content)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            result_id,
+            unitid,
+            search_id,
+            f"https://example.org/{result_id}",
+            "succeeded" if content else "empty",
+            content,
+        ),
+    )
+    if snippet:
+        conn.execute(
+            "INSERT INTO search_result_snippet"
+            " (search_result_id, search_id, snippet) VALUES (?, ?, 'club')",
+            (result_id, search_id),
+        )
+
+
+def add_decisions(conn, result_id, rule_kept=1, triage_kept=1):
+    rule_run = add_run(conn, "2a")
+    conn.execute(
+        "INSERT INTO search_result_rule_decision"
+        " (search_result_id, run_id, kept) VALUES (?, ?, ?)",
+        (result_id, rule_run, rule_kept),
+    )
+    if rule_kept:
+        triage_run = add_run(conn, "2b")
+        conn.execute(
+            "INSERT INTO triage_decision"
+            " (run_id, search_result_id, page_type, kept) VALUES (?, ?, ?, ?)",
+            (triage_run, result_id, "tabletop_club", triage_kept),
+        )
+
+
+def create_database(path):
+    conn = db.connect(str(path))
+    conn.execute(
+        "INSERT INTO institutions (unitid, institution_name, kept)"
+        " VALUES (1, 'College One', 1), (2, 'College Two', 1)"
+    )
+    return conn
+
+
+def test_loads_latest_result_run_per_unit_preferring_rendered_text(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    old_run = add_run(conn, "1", [1])
+    add_search_result(conn, old_run, 1, 10, "Old content.")
+    add_decisions(conn, 10)
+
+    unit_two_run = add_run(conn, "1", [2])
+    add_search_result(conn, unit_two_run, 2, 20, "Unit two content.")
+    add_decisions(conn, 20)
+
+    latest_run = add_run(conn, "1", [1])
+    add_search_result(conn, latest_run, 1, 11, "Search content.")
+    add_decisions(conn, 11)
+    page_fetch_id = conn.execute(
+        "INSERT INTO page_fetch (url, method, status, content)"
+        " VALUES ('https://example.org/11', 'tavily_extract', 'succeeded',"
+        " 'Rendered content.')"
+    ).lastrowid
+    conn.execute(
+        "INSERT INTO rendered_search_result"
+        " (search_result_id, content_source, page_fetch_id)"
+        " VALUES (11, 'extract', ?)",
+        (page_fetch_id,),
+    )
+    add_run(conn, "1", [1])
+    conn.commit()
+    conn.close()
+
+    pages = extract_emails.load_page_contents(str(path), [1, 2])
+
+    assert [(page.search_result_id, page.content) for page in pages] == [
+        (11, "Rendered content."),
+        (20, "Unit two content."),
+    ]
+
+
+def test_loads_results_across_unitid_query_chunks(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = db.connect(str(path))
+    conn.executemany(
+        "INSERT INTO institutions (unitid, institution_name, kept)"
+        " VALUES (?, ?, 1)",
+        ((unitid, f"College {unitid}") for unitid in range(1, 502)),
+    )
+    run_id = add_run(conn, "1", [1, 501])
+    add_search_result(conn, run_id, 1, 10, "First chunk.")
+    add_decisions(conn, 10)
+    add_search_result(conn, run_id, 501, 11, "Second chunk.")
+    add_decisions(conn, 11)
+    conn.commit()
+    conn.close()
+
+    pages = extract_emails.load_page_contents(str(path), list(range(1, 502)))
+
+    assert [
+        (page.unitid, page.search_result_id, page.content) for page in pages
+    ] == [
+        (1, 10, "First chunk."),
+        (501, 11, "Second chunk."),
+    ]
+
+
+def test_loads_result_without_a_snippet_link(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    run_id = add_run(conn, "1", [1])
+    add_search_result(conn, run_id, 1, 10, "Search content.", snippet=False)
+    add_decisions(conn, 10)
+    conn.commit()
+    conn.close()
+
+    pages = extract_emails.load_page_contents(str(path), [1])
+
+    assert [page.content for page in pages] == ["Search content."]
+
+
+def test_falls_back_to_search_text_when_no_rendered_result_exists(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    run_id = add_run(conn, "1", [1])
+    add_search_result(conn, run_id, 1, 10, "Search fallback.")
+    add_decisions(conn, 10)
+    conn.commit()
+    conn.close()
+
+    pages = extract_emails.load_page_contents(str(path), [1])
+
+    assert [(page.search_result_id, page.content) for page in pages] == [
+        (10, "Search fallback.")
+    ]
+
+
+def test_skips_discarded_and_blank_results(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    run_id = add_run(conn, "1", [1])
+    add_search_result(conn, run_id, 1, 10, "Discarded.")
+    add_decisions(conn, 10, rule_kept=0)
+    add_search_result(conn, run_id, 1, 11, " ")
+    add_decisions(conn, 11)
+    add_search_result(conn, run_id, 1, 12, "Not kept by triage.")
+    add_decisions(conn, 12, triage_kept=0)
+    conn.commit()
+    conn.close()
+
+    assert extract_emails.load_page_contents(str(path), [1]) == []
+
+
+@pytest.mark.parametrize(
+    ("rule_decision", "triage_decision", "message"),
+    [
+        (False, True, "Stage 2a"),
+        (True, False, "Stage 2b"),
+    ],
+)
+def test_missing_decision_stops_loading(
+    tmp_path, rule_decision, triage_decision, message
+):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    run_id = add_run(conn, "1", [1])
+    add_search_result(conn, run_id, 1, 10, "Content.")
+    if rule_decision:
+        rule_run = add_run(conn, "2a")
+        conn.execute(
+            "INSERT INTO search_result_rule_decision"
+            " (search_result_id, run_id, kept) VALUES (10, ?, 1)",
+            (rule_run,),
+        )
+    if triage_decision:
+        triage_run = add_run(conn, "2b")
+        conn.execute(
+            "INSERT INTO triage_decision"
+            " (run_id, search_result_id, page_type, kept)"
+            " VALUES (?, 10, 'tabletop_club', 1)",
+            (triage_run,),
+        )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(ValueError, match=message):
+        extract_emails.load_page_contents(str(path), [1])
+
+
+def test_rejects_unknown_unitids(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(ValueError, match=r"unknown unitids.*999"):
+        extract_emails.load_page_contents(str(path), [999])
+
+
+def test_main_resolves_required_unitids_file(tmp_path, monkeypatch):
+    unitids_file = tmp_path / "unitids.txt"
+    unitids_file.write_text("1\n", encoding="utf-8")
+    captured = {}
+
+    def load_page_contents(database_path, unitids):
+        captured["database_path"] = database_path
+        captured["unitids"] = unitids
+        return []
+
+    monkeypatch.setattr(extract_emails, "load_page_contents", load_page_contents)
+
+    extract_emails.main(
+        ["--db", "test.sqlite", "--unitids-file", str(unitids_file)]
+    )
+
+    assert captured == {"database_path": "test.sqlite", "unitids": [1]}
+
+
+def test_connection_closes_after_loading(tmp_path, monkeypatch):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    conn.commit()
+    conn.close()
+
+    class TrackedConnection:
+        def __init__(self, connection):
+            self.connection = connection
+            self.closed = False
+
+        @property
+        def row_factory(self):
+            return self.connection.row_factory
+
+        @row_factory.setter
+        def row_factory(self, value):
+            self.connection.row_factory = value
+
+        def execute(self, *args):
+            return self.connection.execute(*args)
+
+        def close(self):
+            self.closed = True
+            self.connection.close()
+
+    tracked = TrackedConnection(
+        sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    )
+    monkeypatch.setattr(
+        extract_emails, "_connect_read_only", lambda _: tracked
+    )
+
+    assert extract_emails.load_page_contents(str(path), [1]) == []
+    assert tracked.closed
+
+
+def test_database_connection_is_read_only(tmp_path):
+    path = tmp_path / "database.sqlite"
+    conn = create_database(path)
+    conn.commit()
+    conn.close()
+
+    read_only = extract_emails._connect_read_only(str(path))
+    try:
+        with pytest.raises(sqlite3.OperationalError, match="readonly"):
+            read_only.execute("CREATE TABLE unexpected (id INTEGER)")
+    finally:
+        read_only.close()

@@ -25,6 +25,7 @@ Column lists are in
 | 1     | `fetch_candidates.py`                                    | `search*` tables of `data/database.sqlite` | [stage1](stages/stage1_fetch_candidates.md)          |
 | 2     | `filter_candidates.py` (runs `rule_based_filtering.py`, 2a, then `llm_triage.py`, 2b) | `search_result_rule_decision` (2a); `triage_decision` and saved replies `llm_triage_*` (2b); views `candidate`, `llm_filtered` | [stage2](stages/stage2_filter_candidates.md)         |
 | 3     | `render_candidates.py`                                   | `page_fetch`, `rendered_search_result` tables; `search_result_content` view | [stage3](stages/stage3_render_candidates.md) |
+| 4     | `extract_emails.py`                                       | In-memory kept page content; no database writes yet | [stage4](stages/stage4_extract_emails.md) |
 
 Only Stage 2b calls an LLM (Gemini, labels from URL and title). Not implemented
 (see `specs/`): club identification, school attribution, directory-page

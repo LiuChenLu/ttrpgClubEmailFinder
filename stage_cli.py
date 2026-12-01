@@ -26,13 +26,25 @@ def add_database_arguments(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def add_scope_arguments(parser: argparse.ArgumentParser) -> None:
-    """--unitids and --unitids-file: limit a run to some institutions."""
+def add_scope_arguments(
+    parser: argparse.ArgumentParser,
+    *,
+    include_unitids: bool = True,
+    unitids_file_required: bool = False,
+) -> None:
+    """Add --unitids and/or --unitids-file scope options to a stage parser."""
+    if include_unitids:
+        parser.add_argument(
+            "--unitids",
+            default=None,
+            help="comma-separated unitids to limit the run to",
+        )
+    else:
+        parser.set_defaults(unitids=None)
     parser.add_argument(
-        "--unitids", default=None, help="comma-separated unitids to limit the run to",
-    )
-    parser.add_argument(
-        "--unitids-file", default=None,
+        "--unitids-file",
+        default=None,
+        required=unitids_file_required,
         help="CSV with a `unitid` column, or a text file with one unitid per line",
     )
 
