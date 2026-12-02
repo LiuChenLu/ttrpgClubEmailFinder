@@ -50,6 +50,18 @@ def test_email_string_search_normalizes_supported_obfuscations(content, expected
     assert email_string_search.email_string_search(content) == expected
 
 
+def test_email_string_search_decodes_cloudflare_obfuscated_email():
+    content = (
+        "[[email protected]]("
+        "/cdn-cgi/l/email-protection"
+        "#e99d9f889c8e819da985889c9b8c859b808d8e8cc78c8d9c)**"
+    )
+
+    assert email_string_search.email_string_search(content) == [
+        "tvaught@laurelridge.edu"
+    ]
+
+
 @pytest.mark.parametrize(
     "content",
     [

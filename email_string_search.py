@@ -25,6 +25,9 @@ _OBFUSCATED_AT_RE = re.compile(
 _OBFUSCATED_DOT_RE = re.compile(
     r"\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*", re.IGNORECASE
 )
+_CLOUDFLARE_EMAIL_RE = re.compile(
+    r"/cdn-cgi/l/email-protection#(?P<payload>[0-9A-Fa-f]+)"
+)
 
 _BASELINE_EMAIL_RE = re.compile(
     r"(?<![\w.%+-])(?P<email>[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})"
@@ -57,6 +60,23 @@ _PLACEHOLDER_DOMAINS = frozenset(
 )
 
 
+def decode_cloudflare_email(payload: str) -> str | None:
+    """Decode a Cloudflare email-protection hexadecimal payload."""
+    try:
+        encoded = bytes.fromhex(payload)
+    except (ValueError, UnicodeDecodeError):
+        return None
+
+    if len(encoded) < 2:
+        return None
+
+    key = encoded[0]
+    try:
+        return bytes(byte ^ key for byte in encoded[1:]).decode("ascii")
+    except UnicodeDecodeError:
+        return None
+
+
 def normalize_search_result(text: str) -> str:
     """Normalize a scratch copy of page text before searching it."""
     text = _MARKDOWN_ESCAPE_RE.sub(r"\1", text)
@@ -64,6 +84,11 @@ def normalize_search_result(text: str) -> str:
     text = unquote(text)
     text = html.unescape(text)
     text = unicodedata.normalize("NFKC", text).translate(_INVISIBLE_CHARS)
+    text = _CLOUDFLARE_EMAIL_RE.sub(
+        lambda match: decode_cloudflare_email(match.group("payload"))
+        or match.group(0),
+        text,
+    )
     text = _OBFUSCATED_AT_RE.sub("@", text)
     return _OBFUSCATED_DOT_RE.sub(".", text)
 

@@ -34,7 +34,8 @@ the database connection closes.
 `email_string_search.py` normalizes a scratch copy of its input, searches plain
 text and supported Markdown/HTML mailto forms, and combines regex and
 delimiter-scan candidates. It recognizes common bracketed `[at]`/`[dot]`
-obfuscation, Unicode addresses, and reversed text. Results are returned in
+obfuscation, Cloudflare `/cdn-cgi/l/email-protection#...` payloads, Unicode
+addresses, and reversed text. Results are returned in
 source order, deduplicated case-insensitively while preserving the first
 spelling. Structural validation rejects malformed candidates, placeholders,
 URL userinfo, SSH remotes, and common image-file suffixes; percent escapes are
