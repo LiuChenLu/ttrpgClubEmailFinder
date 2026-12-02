@@ -326,6 +326,7 @@ def test_main_checks_only_email_pages_triaged_probable(
             "College One",
             ("C1",),
             "probable",
+            extract_emails.INSTITUTION_SUPPORTED,
         ),
         extract_emails.PageContent(
             2,
@@ -335,6 +336,7 @@ def test_main_checks_only_email_pages_triaged_probable(
             "College One",
             ("C1",),
             "probable",
+            extract_emails.INSTITUTION_SUPPORTED,
         ),
         extract_emails.PageContent(
             3,
@@ -344,6 +346,7 @@ def test_main_checks_only_email_pages_triaged_probable(
             "College Two",
             (),
             "probable",
+            extract_emails.INSTITUTION_SUPPORTED,
         ),
         extract_emails.PageContent(
             4,
@@ -389,6 +392,47 @@ def test_main_checks_only_email_pages_triaged_probable(
         "Pages labeled probable with email but not matching the institution "
         "name or aliases: 1."
     ) in capsys.readouterr().out
+
+
+def test_main_prints_up_to_five_distinct_mismatch_institutions(
+    tmp_path, monkeypatch, capsys
+):
+    unitids_file = tmp_path / "unitids.txt"
+    unitids_file.write_text("1\n", encoding="utf-8")
+    pages = [
+        extract_emails.PageContent(
+            search_result_id=unitid,
+            unitid=unitid,
+            url=f"https://example.org/{unitid}",
+            content="club contact",
+            institution_name=f"College {unitid}",
+            institution_certainty="probable",
+            triaged_institution=extract_emails.INSTITUTION_SUPPORTED,
+        )
+        for unitid in range(1, 7)
+    ]
+    monkeypatch.setattr(
+        extract_emails, "load_page_contents", lambda *_: pages
+    )
+    monkeypatch.setattr(
+        extract_emails, "email_string_search", lambda _: ["club@example.edu"]
+    )
+
+    extract_emails.main(["--unitids-file", str(unitids_file)])
+
+    output = capsys.readouterr().out
+    assert (
+        "Pages labeled probable with email but not matching the institution "
+        "name or aliases: 6."
+    ) in output
+    assert "Example institutions and URLs (up to 5):" in output
+    example_lines = [
+        line for line in output.splitlines() if line.startswith("- College ")
+    ]
+    assert example_lines == [
+        f"- College {unitid}: https://example.org/{unitid}"
+        for unitid in range(1, 6)
+    ]
 
 
 def test_main_prints_no_more_than_ten_emails(tmp_path, monkeypatch, capsys):

@@ -54,4 +54,6 @@ For pages with at least one extracted email and current institution certainty
 [`check_page_content_for_institution_match.py`](../../check_page_content_for_institution_match.py)
 against the page text and that unitid's institution name and aliases. The CLI
 reports how many of those pages did not contain a matching name or alias;
-pages without usable institution terms are not counted as mismatches.
+pages without usable institution terms are not counted as mismatches. It also
+prints the first URL for up to five distinct institutions with mismatching
+pages, to help debug those cases.

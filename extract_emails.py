@@ -18,6 +18,7 @@ from email_string_search import email_string_search
 from schema import CERTAINTY_PROBABLE, INSTITUTION_SUPPORTED
 
 _SCOPE_CHUNK = 500
+_DEBUG_MISMATCH_EXAMPLE_LIMIT = 5
 
 
 @dataclass(frozen=True)
@@ -219,6 +220,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     pages_with_emails = 0
     probable_pages_not_matching_institution = 0
     probable_pages_matching_institution = 0
+    mismatch_examples: list[PageContent] = []
+    example_unitids: set[int] = set()
     for page in pages:
         page_emails = email_string_search(page.content)
         if page_emails:
@@ -234,6 +237,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                 )
                 if match.status == "not_matched":
                     probable_pages_not_matching_institution += 1
+                    if (
+                        page.unitid not in example_unitids
+                        and len(mismatch_examples) < _DEBUG_MISMATCH_EXAMPLE_LIMIT
+                    ):
+                        mismatch_examples.append(page)
+                        example_unitids.add(page.unitid)
                 else:
                     probable_pages_matching_institution += 1
 
@@ -247,6 +256,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         "Pages labeled probable with email and matching the institution "
         f"name or aliases: {probable_pages_matching_institution}."
     )
+    if mismatch_examples:
+        print("Example institutions and URLs (up to 5):")
+        for page in mismatch_examples:
+            institution = page.institution_name or f"unitid {page.unitid}"
+            print(f"- {institution}: {page.url}")
     print("Email persistence is not implemented yet.")
 
 
