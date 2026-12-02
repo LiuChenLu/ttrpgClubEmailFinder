@@ -20,10 +20,32 @@ class EmailCandidate:
 _INVISIBLE_CHARS = str.maketrans("", "", "\u00ad\u200b\u200c\u200d\u2060\ufeff")
 _MARKDOWN_ESCAPE_RE = re.compile(r"\\([^\w\s]|_)")
 _OBFUSCATED_AT_RE = re.compile(
-    r"\s*(?:\[\s*at\s*\]|\(\s*at\s*\))\s*", re.IGNORECASE
+    r"(?:\[\s*(?:at|@)\s*\]|\(\s*at\s*\)|\{\s*at\s*\}|"
+    r"(?<![A-Za-z0-9])(?:at|arobase|arroba|chez)(?![A-Za-z0-9]))",
+    re.IGNORECASE,
 )
 _OBFUSCATED_DOT_RE = re.compile(
-    r"\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\))\s*", re.IGNORECASE
+    r"(?:\[\s*(?:dot|\.)\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\}|"
+    r"(?<![A-Za-z0-9])(?:dot|punto|punkt|point|ponto)(?![A-Za-z0-9]))",
+    re.IGNORECASE,
+)
+_SPELLED_LETTERS_RE = re.compile(
+    r"(?<![A-Za-z0-9])(?:[A-Za-z0-9][ \t-]+){1,}[A-Za-z0-9](?![A-Za-z0-9])"
+)
+_HASH_REPLACEMENT_HINT_RE = re.compile(
+    r"\breplace\s+#\s+with\s+@", re.IGNORECASE
+)
+_HASH_EMAIL_RE = re.compile(
+    r"(?P<local>[A-Za-z0-9._%+-]+)\s*#\s*"
+    r"(?P<domain>(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})"
+)
+_DECOY_DOMAIN_TOKEN_RE = re.compile(
+    r"(?i)(?<=@)nospam(?=\.)|\.nospam(?=\.)"
+)
+_SPLIT_EMAIL_RE = re.compile(
+    r"(?i)\buser\s*:\s*(?P<local>[A-Za-z0-9._%+-]+)"
+    r"\s*[,;]\s*domain\s*:\s*"
+    r"(?P<domain>(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,})"
 )
 _CLOUDFLARE_EMAIL_RE = re.compile(
     r"/cdn-cgi/l/email-protection#(?P<payload>[0-9A-Fa-f]+)"
@@ -77,6 +99,17 @@ def decode_cloudflare_email(payload: str) -> str | None:
         return None
 
 
+def _compact_spelled_letters(text: str) -> str:
+    def compact_if_email_adjacent(match: re.Match[str]) -> str:
+        before = text[: match.start()].rstrip()
+        after = text[match.end() :].lstrip()
+        if before.endswith(("@", ".")) or after.startswith(("@", ".")):
+            return re.sub(r"[ \t-]+", "", match.group(0))
+        return match.group(0)
+
+    return _SPELLED_LETTERS_RE.sub(compact_if_email_adjacent, text)
+
+
 def normalize_search_result(text: str) -> str:
     """Normalize a scratch copy of page text before searching it."""
     text = _MARKDOWN_ESCAPE_RE.sub(r"\1", text)
@@ -89,8 +122,16 @@ def normalize_search_result(text: str) -> str:
         or match.group(0),
         text,
     )
+    if _HASH_REPLACEMENT_HINT_RE.search(text):
+        text = _HASH_EMAIL_RE.sub(r"\g<local>@\g<domain>", text)
+    text = _SPLIT_EMAIL_RE.sub(r"\g<local>@\g<domain>", text)
     text = _OBFUSCATED_AT_RE.sub("@", text)
-    return _OBFUSCATED_DOT_RE.sub(".", text)
+    text = _OBFUSCATED_DOT_RE.sub(".", text)
+    text = _DECOY_DOMAIN_TOKEN_RE.sub("", text)
+    text = re.sub(r"[_\s]*@[_\s]*", "@", text)
+    text = re.sub(r"@\.+", "@", text)
+    text = re.sub(r"[_\s]*\.[_\s]*", ".", text)
+    return _compact_spelled_letters(text)
 
 
 def _candidate_from_match(

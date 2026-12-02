@@ -33,13 +33,15 @@ the database connection closes.
 
 `email_string_search.py` normalizes a scratch copy of its input, searches plain
 text and supported Markdown/HTML mailto forms, and combines regex and
-delimiter-scan candidates. It recognizes common bracketed `[at]`/`[dot]`
-obfuscation, Cloudflare `/cdn-cgi/l/email-protection#...` payloads, Unicode
-addresses, and reversed text. Results are returned in
-source order, deduplicated case-insensitively while preserving the first
-spelling. Structural validation rejects malformed candidates, placeholders,
-URL userinfo, SSH remotes, and common image-file suffixes; percent escapes are
-decoded across the scratch copy only.
+delimiter-scan candidates. It recognizes bracketed and bare `at`/`dot` tokens
+(including localized terms), spaced-out email characters, a `#` in an address
+when accompanied by a “replace # with @” hint, known `NOSPAM` domain markers,
+and explicit `user: ..., domain: ...` text. It also decodes Cloudflare
+`/cdn-cgi/l/email-protection#...` payloads, Unicode addresses, and reversed
+text. Results are returned in source order, deduplicated case-insensitively
+while preserving the first spelling. Structural validation rejects malformed
+candidates, placeholders, URL userinfo, SSH remotes, and common image-file
+suffixes; percent escapes are decoded across the scratch copy only.
 
 The CLI's page count is the number of loaded pages for which
 `email_string_search` returns a non-empty list. It does not count individual

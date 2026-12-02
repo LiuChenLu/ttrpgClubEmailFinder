@@ -50,6 +50,30 @@ def test_email_string_search_normalizes_supported_obfuscations(content, expected
     assert email_string_search.email_string_search(content) == expected
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("jane{at}clubs{dot}edu", ["jane@clubs.edu"]),
+        ("jane[@]clubs[.]edu", ["jane@clubs.edu"]),
+        ("jane at clubs dot edu", ["jane@clubs.edu"]),
+        ("jane_at_clubs_dot_edu", ["jane@clubs.edu"]),
+        ("jane arobase clubs punto edu", ["jane@clubs.edu"]),
+        ("jane arroba clubs punkt edu", ["jane@clubs.edu"]),
+        ("jane chez clubs point edu", ["jane@clubs.edu"]),
+        ("jane chez clubs ponto edu", ["jane@clubs.edu"]),
+        ("j a n e @ c l u b s . e d u", ["jane@clubs.edu"]),
+        ("jane at clubs dot e-d-u", ["jane@clubs.edu"]),
+        ("jane@NOSPAM.clubs.edu", ["jane@clubs.edu"]),
+        ("jane#clubs.edu (replace # with @)", ["jane@clubs.edu"]),
+        ("user: jane, domain: clubs.edu", ["jane@clubs.edu"]),
+    ],
+)
+def test_email_string_search_normalizes_additional_obfuscations(
+    content, expected
+):
+    assert email_string_search.email_string_search(content) == expected
+
+
 def test_email_string_search_decodes_cloudflare_obfuscated_email():
     content = (
         "[[email protected]]("
