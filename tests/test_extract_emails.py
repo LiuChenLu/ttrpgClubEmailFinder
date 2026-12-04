@@ -281,6 +281,7 @@ def test_main_counts_pages_with_at_least_one_email(
         extract_emails.PageContent(3, 1, "https://example.org/3", "two"),
     ]
     searched = []
+    checked_for_forms = []
 
     monkeypatch.setattr(
         extract_emails, "load_page_contents", lambda *_: pages
@@ -296,13 +297,23 @@ def test_main_counts_pages_with_at_least_one_email(
 
     monkeypatch.setattr(extract_emails, "email_string_search", email_search)
 
+    def contact_form_likely(content):
+        checked_for_forms.append(content)
+        return content in ("one", "none")
+
+    monkeypatch.setattr(extract_emails, "contact_form_likely", contact_form_likely)
+
     extract_emails.main(["--unitids-file", str(unitids_file)])
 
     assert searched == ["one", "none", "two"]
+    assert checked_for_forms == ["one", "none", "two"]
     assert capsys.readouterr().out == (
-        "Loaded 3 kept page contents; 2 contain at least one email."
+        "Loaded 3 kept page contents; 2 contain at least one email; "
+        "2 likely contain a contact form; 3 have contact information."
         "\n"
         "Pages labeled probable with email but not matching the institution "
+        "name or aliases: 0.\n"
+        "Pages labeled probable with email and matching the institution "
         "name or aliases: 0.\n"
         "First 10 emails found:\n"
         "- first@clubs.edu (https://example.org/1)\n"

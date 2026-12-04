@@ -6,10 +6,22 @@ aliases, and current Stage 2b institution certainty.
 
 **Output:** an in-memory list of `PageContent` values. The
 [`email_string_search.py`](../../email_string_search.py) helper module extracts
-candidate addresses from one text string without writing to the database. The
-CLI runs the helper once per loaded page and reports how many pages contain at
-least one address. It also prints up to 10 found addresses with their source
-URLs for debugging; email results are not persisted.
+candidate addresses from one text string without writing to the database.
+[`contact_form_search.py`](../../contact_form_search.py) detects likely contact
+forms without making network requests. The CLI runs both helpers once per
+loaded page and reports how many pages contain email, likely contain a contact
+form, and contain either kind of contact information. It also prints up to 10
+found email addresses with their source URLs for debugging; results are not
+persisted.
+
+The contact-form helper detects raw form tags, hosted form-vendor links, runs
+of field labels, required-field markers, standalone submit buttons,
+consent/CAPTCHA boilerplate, contact-intent headings, whitespace holes directly
+below headings, and form-filling calls to action outside fenced and inline
+Markdown code. It returns a list of `ContactFormSignal` enum values.
+`contact_form_likely()` scores each distinct signal once and returns whether
+the total reaches 4; a missing contact method adds evidence only when a
+contact-intent heading is present.
 
 Run it with `--db` and the required `--unitids-file` option:
 

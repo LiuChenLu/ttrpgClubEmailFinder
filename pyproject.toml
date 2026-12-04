@@ -11,7 +11,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["pytest", "pytest-timeout"]
 
 [tool.setuptools]
 # The stage scripts are top-level modules, run as `python script.py`.

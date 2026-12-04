@@ -14,6 +14,7 @@ from check_page_content_for_institution_match import (
     check_page_content_for_institution_match,
 )
 from config import DATABASE_PATH
+from contact_form_search import contact_form_likely
 from email_string_search import email_string_search
 from schema import CERTAINTY_PROBABLE, INSTITUTION_SUPPORTED
 
@@ -218,14 +219,22 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     pages = load_page_contents(args.database_path, unitids or [])
     pages_with_emails = 0
+    pages_with_contact_forms = 0
+    pages_with_contact_info = 0
     probable_pages_not_matching_institution = 0
     probable_pages_matching_institution = 0
+    email_examples: list[tuple[str, str]] = []
     mismatch_examples: list[PageContent] = []
     example_unitids: set[int] = set()
     for page in pages:
         page_emails = email_string_search(page.content)
+        has_contact_form = contact_form_likely(page.content)
         if page_emails:
             pages_with_emails += 1
+            email_examples.extend(
+                (email, page.url)
+                for email in page_emails[: max(0, 10 - len(email_examples))]
+            )
             if (
                 page.triaged_institution == INSTITUTION_SUPPORTED
                 and page.institution_certainty == CERTAINTY_PROBABLE
@@ -245,10 +254,16 @@ def main(argv: Sequence[str] | None = None) -> None:
                         example_unitids.add(page.unitid)
                 else:
                     probable_pages_matching_institution += 1
+        if has_contact_form:
+            pages_with_contact_forms += 1
+        if page_emails or has_contact_form:
+            pages_with_contact_info += 1
 
     print(
         f"Loaded {len(pages)} kept page contents; "
-        f"{pages_with_emails} contain at least one email."
+        f"{pages_with_emails} contain at least one email; "
+        f"{pages_with_contact_forms} likely contain a contact form; "
+        f"{pages_with_contact_info} have contact information."
     )
     print(
         "Pages labeled probable with email but not matching the institution "
@@ -256,6 +271,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         "Pages labeled probable with email and matching the institution "
         f"name or aliases: {probable_pages_matching_institution}."
     )
+    if email_examples:
+        print("First 10 emails found:")
+        for email, url in email_examples:
+            print(f"- {email} ({url})")
     if mismatch_examples:
         print("Example institutions and URLs (up to 5):")
         for page in mismatch_examples:
